@@ -647,6 +647,9 @@ export class AccountManager extends EventEmitter {
       smtp: new SMTPService(specToRuntimeConfig(runtimeSpec), queue),
       labels: queue,
     };
+    imap.onInboxExists?.(() => {
+      if (!this.retiredServices.has(services)) this.emit("inbox-exists", runtimeSpec.id);
+    });
     return services;
   }
 }

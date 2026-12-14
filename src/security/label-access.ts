@@ -350,9 +350,9 @@ export function labelScopedImap(imap: SimpleIMAPService, folder: string | undefi
   });
 
   const methods: Record<string, (...args: never[]) => unknown> = {
-    getEmails: (path = "INBOX", limit = 50, offset = 0) => scopedRead(async ({ scopeFor, release }) => {
+    getEmails: (path = "INBOX", limit = 50, offset = 0, _scope?: MailboxUidScope, afterUid?: number) => scopedRead(async ({ scopeFor, release }) => {
       const scope = await scopeFor(path);
-      const emails = await imap.getEmails(scope.folder, limit, offset, scope);
+      const emails = await imap.getEmails(scope.folder, limit, offset, scope, afterUid);
       release(scope, emails.map(email => email.id));
       return emails.map(cleanEmail);
     }),

@@ -186,4 +186,142 @@ describe("MailEvents", () => {
     await settle();
     expect(sent.filter(s => !s.body.type)).toHaveLength(1);
   });
+
+  it("skips readInbox when inboxSignature is unchanged and passes afterUid when it changes", async () => {
+    let signature = "acc|INBOX:1:10";
+    let inbox = [email("9")];
+    const readInbox = vi.fn(async (_afterUid?: number) => inbox);
+    const inboxSignature = vi.fn(async () => signature);
+    const sent: Sent[] = [];
+    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const raw = String(init?.body);
+      const body = JSON.parse(raw);
+      sent.push({ headers: init?.headers as Record<string, string>, body, raw });
+      if (body.type === "verification") return new Response(JSON.stringify({ challenge: body.challenge }), { status: 200 });
+      return new Response(null, { status: 202 });
+    });
+    const path = join(mkdtempSync(join(tmpdir(), "mail-events-sig-")), "subs.json");
+    const events = new MailEvents({
+      path,
+      readInbox,
+      inboxSignature,
+      mayRead: () => true,
+      webhooks: new WebhookDispatcher({ fetcher, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }] }),
+      sleep: async () => {},
+    });
+
+    await subscribe(events, "email.received");
+    expect(readInbox).toHaveBeenCalledTimes(1);
+    expect(readInbox).toHaveBeenLastCalledWith(undefined);
+
+    // Unchanged signature: poll() must not touch readInbox at all.
+    await events.poll();
+    await events.poll();
+    expect(readInbox).toHaveBeenCalledTimes(1);
+
+    // Signature changes: poll() calls readInbox with the previous highest UID.
+    signature = "acc|INBOX:1:11";
+    inbox = [email("10")];
+    await events.poll();
+    await settle();
+    expect(readInbox).toHaveBeenCalledTimes(2);
+    expect(readInbox).toHaveBeenLastCalledWith(9);
+    expect(sent.filter(s => !s.body.type).map(s => s.body.data.id)).toEqual(["10"]);
+
+    // Unchanged again: skipped again.
+    await events.poll();
+    expect(readInbox).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries on the next poll if readInbox fails instead of caching the new signature", async () => {
+    let signature = "acc|INBOX:1:2";
+    let failNext = false;
+    let inbox = [email("1")];
+    const readInbox = vi.fn(async () => {
+      if (failNext) {
+        failNext = false;
+        throw new Error("transient imap error");
+      }
+      return inbox;
+    });
+    const sent: Sent[] = [];
+    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const raw = String(init?.body);
+      const body = JSON.parse(raw);
+      sent.push({ headers: init?.headers as Record<string, string>, body, raw });
+      if (body.type === "verification") return new Response(JSON.stringify({ challenge: body.challenge }), { status: 200 });
+      return new Response(null, { status: 202 });
+    });
+    const path = join(mkdtempSync(join(tmpdir(), "mail-events-retry-")), "subs.json");
+    const events = new MailEvents({
+      path,
+      readInbox,
+      inboxSignature: async () => signature,
+      mayRead: () => true,
+      webhooks: new WebhookDispatcher({ fetcher, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }] }),
+      sleep: async () => {},
+    });
+
+    await subscribe(events, "email.received");
+    signature = "acc|INBOX:1:3";
+    inbox = [email("2")];
+    failNext = true;
+    await events.poll(); // fails; must not cache signature
+    await events.poll(); // retries even though signature did not change again
+    await settle();
+    expect(sent.filter(s => !s.body.type).map(s => s.body.data.id)).toEqual(["2"]);
+  });
+
+  it("notify() wakes immediately and coalesces an arrival during an in-flight poll", async () => {
+    let signature = "acc|INBOX:1:2";
+    let inbox = [email("1")];
+    let releaseFirstPoll: (() => void) | undefined;
+    let calls = 0;
+    const readInbox = vi.fn(async () => {
+      calls++;
+      const snapshot = inbox;
+      if (calls === 2) {
+        await new Promise<void>(resolve => { releaseFirstPoll = resolve; });
+      }
+      return snapshot;
+    });
+    const sent: Sent[] = [];
+    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const raw = String(init?.body);
+      const body = JSON.parse(raw);
+      sent.push({ headers: init?.headers as Record<string, string>, body, raw });
+      if (body.type === "verification") return new Response(JSON.stringify({ challenge: body.challenge }), { status: 200 });
+      return new Response(null, { status: 202 });
+    });
+    const path = join(mkdtempSync(join(tmpdir(), "mail-events-notify-")), "subs.json");
+    const events = new MailEvents({
+      path,
+      readInbox,
+      inboxSignature: async () => signature,
+      mayRead: () => true,
+      webhooks: new WebhookDispatcher({ fetcher, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }] }),
+      sleep: async () => {},
+    });
+
+    // No-op before any subscription exists.
+    events.notify();
+    await settle();
+    expect(readInbox).toHaveBeenCalledTimes(0);
+
+    await subscribe(events, "email.received");
+    signature = "acc|INBOX:1:3";
+    inbox = [email("2")];
+    const inflight = events.poll();
+    await settle();
+
+    // Another message arrives while poll #2 is in-flight; notify() schedules a follow-up check.
+    signature = "acc|INBOX:1:4";
+    inbox = [email("3")];
+    events.notify();
+    releaseFirstPoll!();
+    await inflight;
+    await settle();
+
+    expect(sent.filter(s => !s.body.type).map(s => s.body.data.id)).toEqual(["2", "3"]);
+  });
 });

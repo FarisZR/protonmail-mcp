@@ -19,7 +19,7 @@ import { WebhookDispatcher } from "./webhooks.js";
 
 const DAY_MS = 86_400_000;
 const MIN_TTL_MS = 60_000;
-const POLL_MS = 30_000;
+const POLL_MS = 60_000;
 const RETRY_DELAYS_MS = [10_000, 60_000, 300_000];
 const FORBIDDEN = -32024;
 const CALLBACK_ENDPOINT_ERROR = -32015;
@@ -74,8 +74,10 @@ interface Subscription {
 export interface MailEventsDeps {
   /** File that keeps subscriptions across restarts. */
   path: string;
-  /** The newest Inbox messages agents may see, newest first. */
-  readInbox: () => Promise<EmailMessage[]>;
+  /** The newest Inbox messages agents may see, newest first. When `afterUid` is given, only UIDs greater than `afterUid` are needed. */
+  readInbox: (afterUid?: number) => Promise<EmailMessage[]>;
+  /** Optional lightweight mailbox state token; when unchanged since the last check, `readInbox` is skipped. */
+  inboxSignature?: () => Promise<string | undefined>;
   /** Whether the OAuth client may read the Inbox right now. */
   mayRead: (clientId: string) => boolean;
   webhooks?: WebhookDispatcher;
@@ -114,7 +116,10 @@ export class MailEvents {
   private readonly verified = new Map<string, number>();
   /** Highest Inbox UID already handled; unset until the first poll takes a baseline. */
   private lastUid?: number;
+  /** Last mailbox signature observed before a successful `readInbox` call. */
+  private lastSignature?: string;
   private polling = false;
+  private pendingRecheck = false;
   private timer?: ReturnType<typeof setInterval>;
   private readonly webhooks: WebhookDispatcher;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -138,6 +143,16 @@ export class MailEvents {
   stop(): void {
     clearInterval(this.timer);
     this.timer = undefined;
+  }
+
+  /** Wake the watcher immediately (e.g. on an IMAP IDLE EXISTS push) when subscriptions exist. */
+  notify(): void {
+    if (!this.subs.size) return;
+    if (this.polling) {
+      this.pendingRecheck = true;
+      return;
+    }
+    void this.poll();
   }
 
   /** Answer an `events/*` request from an authenticated OAuth client. */
@@ -171,8 +186,22 @@ export class MailEvents {
 
   /** Check the Inbox once and send each new message to the subscriptions it matches. */
   async poll(): Promise<void> {
-    if (this.polling) return;
+    if (this.polling) {
+      if (this.subs.size) this.pendingRecheck = true;
+      return;
+    }
     this.polling = true;
+    try {
+      do {
+        this.pendingRecheck = false;
+        await this.pollOnce();
+      } while (this.pendingRecheck && this.subs.size);
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async pollOnce(): Promise<void> {
     try {
       const now = Date.now();
       const expired = [...this.subs.values()].filter(sub => sub.expiresAt <= now);
@@ -180,13 +209,19 @@ export class MailEvents {
       if (expired.length) this.save();
       if (!this.subs.size) {
         this.lastUid = undefined;
+        this.lastSignature = undefined;
+        return;
+      }
+      const signature = this.deps.inboxSignature ? await this.deps.inboxSignature() : undefined;
+      if (this.lastUid !== undefined && signature !== undefined && signature === this.lastSignature) {
         return;
       }
       // UIDs only grow, so mail moved out of the Inbox never makes older mail look new.
-      const emails = await this.deps.readInbox();
       const last = this.lastUid;
+      const emails = await this.deps.readInbox(last);
       const fresh = last === undefined ? [] : emails.filter(email => Number(email.id) > last);
       this.lastUid = Math.max(last ?? 0, ...emails.map(email => Number(email.id)));
+      this.lastSignature = signature;
       for (const email of fresh.reverse()) {
         for (const sub of this.subs.values()) {
           if (EVENTS[sub.name]?.matches(email, sub.args) && this.deps.mayRead(sub.clientId)) void this.deliver(sub.id, email);
@@ -194,8 +229,6 @@ export class MailEvents {
       }
     } catch (err) {
       logger.debug("Inbox check for MCP events failed", "MailEvents", err);
-    } finally {
-      this.polling = false;
     }
   }
 

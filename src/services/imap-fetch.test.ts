@@ -825,3 +825,62 @@ describe("SimpleIMAPService private fetchEmailFullSource null source", () => {
     expect(result).toBeNull();
   });
 });
+
+describe("SimpleIMAPService.getMailboxSignature & getEmails(afterUid)", () => {
+  it("builds a STATUS signature from uidValidity and uidNext", async () => {
+    const svc = new SimpleIMAPService();
+    (svc as any).isConnected = true;
+    const status = vi.fn()
+      .mockResolvedValueOnce({ path: "INBOX", uidValidity: 11n, uidNext: 42 })
+      .mockResolvedValueOnce({ path: "Labels/AI", uidValidity: 22n, uidNext: 7 });
+    (svc as any).client = { status };
+
+    const sig = await svc.getMailboxSignature(["INBOX", "Labels/AI", "INBOX"]);
+    expect(sig).toBe("INBOX:11:42|Labels/AI:22:7");
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(status).toHaveBeenNthCalledWith(1, "INBOX", { uidValidity: true, uidNext: true });
+    expect(status).toHaveBeenNthCalledWith(2, "Labels/AI", { uidValidity: true, uidNext: true });
+  });
+
+  it("returns undefined when server omits uidNext or uidValidity", async () => {
+    const svc = new SimpleIMAPService();
+    (svc as any).isConnected = true;
+    (svc as any).client = { status: vi.fn().mockResolvedValue({ path: "INBOX", uidValidity: 11n }) };
+
+    await expect(svc.getMailboxSignature(["INBOX"])).resolves.toBeUndefined();
+  });
+
+  it("skips FETCH in getEmails when afterUid >= uidNext - 1 (unscoped)", async () => {
+    const svc = new SimpleIMAPService();
+    (svc as any).isConnected = true;
+    const fetch = vi.fn();
+    const search = vi.fn();
+    (svc as any).client = {
+      getMailboxLock: vi.fn().mockResolvedValue(makeLock()),
+      mailbox: { path: "INBOX", exists: 100, uidValidity: 1n, uidNext: 51 },
+      fetch,
+      search,
+    };
+
+    const emails = await svc.getEmails("INBOX", 20, 0, undefined, 50);
+    expect(emails).toEqual([]);
+    expect(search).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("skips FETCH in getEmails when no scoped UID exceeds afterUid", async () => {
+    const svc = new SimpleIMAPService();
+    (svc as any).isConnected = true;
+    const fetch = vi.fn();
+    (svc as any).client = {
+      getMailboxLock: vi.fn().mockResolvedValue(makeLock()),
+      mailbox: { path: "INBOX", exists: 100, uidValidity: 1n, uidNext: 60 },
+      fetch,
+    };
+    const scope = { folder: "INBOX", uidValidity: 1n, uids: ["10", "25", "50"], unread: 0 };
+
+    const emails = await svc.getEmails("INBOX", 20, 0, scope, 50);
+    expect(emails).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

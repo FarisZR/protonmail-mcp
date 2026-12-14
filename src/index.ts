@@ -380,7 +380,17 @@ registerAgentServices(agentGrants, agentAudit, serviceAccounts);
 // access label and get_emails permission their tool calls have.
 const mailEvents = new MailEvents({
   path: profileRuntimeFile("MAILPOUCH_EVENT_SUBSCRIPTIONS", ".mailpouch-event-subscriptions.json"),
-  readInbox: () => labelScopedImap(accountManager.getActive().imap, currentAccessLabelFolder()).getEmails("INBOX", 20),
+  inboxSignature: async () => {
+    const accountId = accountManager.activeAccountId();
+    const labelFolder = currentAccessLabelFolder();
+    const folders = labelFolder ? ["INBOX", labelFolder] : ["INBOX"];
+    const sig = await accountManager.getActive().imap.getMailboxSignature(folders);
+    return sig ? `${accountId}|${sig}` : undefined;
+  },
+  readInbox: (afterUid?: number) => {
+    const limit = afterUid === undefined ? 1 : 20;
+    return labelScopedImap(accountManager.getActive().imap, currentAccessLabelFolder()).getEmails("INBOX", limit, 0, undefined, afterUid);
+  },
   mayRead: (clientId) => {
     const accountId = accountManager.activeAccountId();
     const cfg = loadConfig() ?? defaultConfig();
@@ -394,6 +404,9 @@ const mailEvents = new MailEvents({
       globalPreset: cfg.permissions.preset,
     }, { reserveHourlyToolSlot: false }).allowed;
   },
+});
+accountManager.on("inbox-exists", (accountId: string) => {
+  if (accountId === accountManager.activeAccountId()) mailEvents.notify();
 });
 
 // ─── Notification channels (B2) ──────────────────────────────────────────────

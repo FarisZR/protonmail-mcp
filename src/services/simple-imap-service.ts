@@ -190,8 +190,36 @@ export class SimpleIMAPService {
   private connectionGeneration = 0;
   /** Tracks UIDVALIDITY per folder path to detect server-side mailbox rebuilds. */
   private uidValidityMap: Map<string, bigint> = new Map();
+  /** Listeners invoked when IMAP IDLE receives an INBOX EXISTS push. */
+  private readonly inboxExistsListeners = new Set<() => void>();
   /** True when TLS certificate validation is disabled (no Bridge cert configured). */
   insecureTls = false;
+
+  /** Register a listener invoked when IMAP IDLE detects new INBOX messages. Returns an unsubscribe function. */
+  onInboxExists(listener: () => void): () => void {
+    this.inboxExistsListeners.add(listener);
+    return () => { this.inboxExistsListeners.delete(listener); };
+  }
+
+  /**
+   * Lightweight IMAP STATUS signature (`uidValidity` + `uidNext`) for one or
+   * more folders. Returns `undefined` if any folder omits `uidValidity` or
+   * `uidNext`, so callers can fall back to a full read.
+   */
+  async getMailboxSignature(folders: string[]): Promise<string | undefined> {
+    const unique = [...new Set(folders)];
+    if (!unique.length) return undefined;
+    unique.forEach(folder => this.validateFolderName(folder));
+    await this.ensureConnection();
+    if (!this.client) return undefined;
+    const parts: string[] = [];
+    for (const folder of unique) {
+      const status = await this.client.status(folder, { uidValidity: true, uidNext: true });
+      if (!status || status.uidValidity === undefined || status.uidNext === undefined) return undefined;
+      parts.push(`${folder}:${status.uidValidity}:${status.uidNext}`);
+    }
+    return parts.join("|");
+  }
 
   /**
    * Rough byte estimate for a single cached EmailMessage.
@@ -1109,7 +1137,7 @@ export class SimpleIMAPService {
    * @param offset Zero-based start index within the folder (default: 0)
    * @returns Array of EmailMessage objects, newest first
    */
-  async getEmails(folder: string = 'INBOX', limit: number = 50, offset: number = 0, scope?: MailboxUidScope): Promise<EmailMessage[]> {
+  async getEmails(folder: string = 'INBOX', limit: number = 50, offset: number = 0, scope?: MailboxUidScope, afterUid?: number): Promise<EmailMessage[]> {
     this.validateFolderName(folder);
     limit = Math.min(Math.max(1, limit ?? 50), 200);
     offset = Math.max(0, offset ?? 0);
@@ -1144,7 +1172,21 @@ export class SimpleIMAPService {
 
         const mailbox = this.client.mailbox;
         this.assertUidScope(scope, folder);
-        const visible = scope?.uids.slice().sort((a, b) => Number(a) - Number(b));
+        let visible: string[] | undefined = scope?.uids.slice().sort((a, b) => Number(a) - Number(b));
+        if (afterUid !== undefined) {
+          if (visible) {
+            visible = visible.filter(uid => Number(uid) > afterUid);
+          } else {
+            const uidNext = mailbox && typeof mailbox !== 'boolean' ? mailbox.uidNext : undefined;
+            if (uidNext !== undefined && uidNext <= afterUid + 1) {
+              return [];
+            }
+            const hits = await this.client.search({ uid: `${afterUid + 1}:*` }, { uid: true });
+            visible = Array.isArray(hits)
+              ? hits.filter(uid => uid > afterUid).sort((a, b) => a - b).map(String)
+              : [];
+          }
+        }
         const approved = scope ? new Set(scope.uids) : undefined;
         const total = visible ? visible.length : (mailbox && typeof mailbox !== 'boolean' ? mailbox.exists : 0) || 0;
 
@@ -3544,6 +3586,9 @@ export class SimpleIMAPService {
           this.idleClient.on('exists', (data: { count?: number }) => {
             logger.debug('IDLE: new messages detected, invalidating cache', 'IMAPService', { count: data.count });
             this.evictInboxCacheEntries();
+            for (const listener of this.inboxExistsListeners) {
+              try { listener(); } catch (err) { logger.debug('IDLE inbox listener error', 'IMAPService', err); }
+            }
           });
 
           this.idleClient.on('expunge', () => {
