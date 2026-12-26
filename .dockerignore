@@ -6,4 +6,5 @@
 !tsconfig.json
 !src/
 !docker/
+docker/wait-for-mcp.sh
 **/*.test.ts

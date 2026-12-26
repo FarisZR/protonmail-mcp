@@ -1,70 +1,73 @@
 # protonmail-mcp
 
-A headless [Model Context Protocol](https://modelcontextprotocol.io/) server for one
-Proton Mail Bridge account. Connect ChatGPT through an authenticated
-[OpenAI MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
-and choose which messages it can read by applying a Proton label.
+Let an AI assistant read **only the Proton Mail messages you label**. For example,
+label a receipt **AI** and ask your assistant to find the total in its PDF.
+It can also search threads and read images. Sending and editing are off by default.
 
-- **Read:** search live mail, follow threads, read PDF or text attachments, view scans
-  and photos, and download larger files in chunks.
-- **Write:** save drafts, send, reply, forward, organize folders and labels, and update flags.
-  A permission preset controls which tools are available.
-- **Subscribe:** receive signed webhook notifications for new Inbox mail and replies.
-
-The server speaks Streamable HTTP at `/mcp`. It has no desktop app, settings UI,
-local mail index, scheduler, public file server or stdio transport.
-
-## Docker image
-
-[GitHub Actions](https://github.com/FarisZR/protonmail-mcp/actions/workflows/docker.yml)
-builds and tests the image, then publishes Linux AMD64 and ARM64 variants to
-`ghcr.io/fariszr/protonmail-mcp`. Use `edge` for the latest build from `main`
-or pin `sha-<full-commit>` in production. See [image tags and setup](docs/docker.md#image-tags).
-
-**Breaking change:** start with a fresh MCP data volume, run `setup-bridge`
-and reconnect your OAuth clients. Previous profiles, grants, tokens and environment
-variable names are not imported. Your Proton mailbox is separate from this volume.
+This is a self-hosted connector. Proton Mail Bridge signs in to your account
+on your computer. The connector checks the label before returning mail to an
+[MCP](https://modelcontextprotocol.io/) client, such as ChatGPT. Information
+you ask it to read **is sent to that client**. There is no web inbox or settings UI.
 
 ## Quick start
 
-You need Docker Compose and a Proton plan that includes Bridge. In Proton Mail,
-create the label **AI** and apply it to a test message. Copy [.env.example](.env.example)
-to `.env` and review the settings. Start with `PROTONMAIL_MCP_PERMISSION_PRESET=read_only`
-if you only need search and attachments. Compose defaults to `supervised`, which **allows sending**.
+You need a Proton plan that includes [Bridge](https://proton.me/mail/bridge),
+[Docker with Compose](https://docs.docker.com/compose/install/), Git and a
+terminal on Linux, macOS or Windows with WSL. Keep Docker running while you
+use the connector. You do **not** need Node.js or a GitHub account.
+
+1. In Proton Mail, create a **label** named `AI` (not a folder) and apply it
+   to one harmless test message in your Inbox.
+2. Run these commands:
+
+   ```sh
+   git clone https://github.com/FarisZR/protonmail-mcp.git
+   cd protonmail-mcp
+   ./setup.sh
+   ```
+
+3. At the Bridge prompt, enter `login` and sign in with Proton. Enter `info`
+   and note the **Bridge Username and Password** privately. Enter `exit`.
+4. When the installer asks, use those **Bridge** credentials. Your Proton
+   account password goes only into Bridge. Wait for `Ready`.
+
+The installer downloads both images, generates a keyring passphrase in `.env`,
+checks both mail connections without sending mail, and starts the server.
+Back up `.env` securely with your Docker volumes. If a step fails, see
+[manual setup and repair](docs/docker.md#manual-setup-and-credential-repair).
+
+## Connect your assistant
+
+- **ChatGPT:** follow the [tunnel setup](docs/chatgpt.md). You need access to
+  OpenAI tunnels and a public HTTPS hostname for OAuth. The local address alone
+  will not work from ChatGPT. **Never expose `/mcp` to the internet.**
+- **Local MCP client:** on the same computer, add a Streamable HTTP server at
+  `http://127.0.0.1:8788/mcp`. Choose OAuth with dynamic client registration.
+  Opening that URL in a browser is not a login flow.
+
+By default, approve each new client within five minutes. Verify its registration
+ID before approving; the display name alone is not proof of identity.
 
 ```sh
-docker compose build protonmail-mcp  # or: docker compose pull protonmail-mcp
-docker compose run --rm protonmail-bridge init
-# In Bridge, run: login, then info, then exit.
-docker compose up -d protonmail-bridge
-docker compose run --rm --no-deps protonmail-mcp setup-bridge --username YOUR_BRIDGE_USERNAME
-docker compose up -d
-docker compose exec protonmail-mcp protonmail-mcp doctor
+docker compose exec protonmail-mcp protonmail-mcp agent list
+docker compose exec protonmail-mcp protonmail-mcp agent approve CLIENT_ID
 ```
 
-Enter your Proton account password **only in Bridge**. The setup prompt takes the
-separate Bridge password from `info`. It pins the Bridge certificate on the private
-Docker network. The doctor command checks IMAP and SMTP without sending mail.
+Replace `CLIENT_ID` with the pending ID. Then ask: **“List the subject of the
+newest message in my Inbox. Don't change anything.”** You should see your
+test message. Remove its label, wait for Bridge to sync, and ask for a **fresh**
+lookup. Removing access cannot retract content the assistant already received.
 
-## Connect ChatGPT
+## Next steps
 
-1. Give the tunnel private access to `http://protonmail-mcp:8788/mcp` on the Compose
-   network or `http://127.0.0.1:8788/mcp` on the host. **Never publish /mcp.**
-2. Set `PROTONMAIL_MCP_PUBLIC_URL` to your HTTPS OAuth origin. Publish only the
-   [OAuth routes](docs/docker.md#private-mcp-and-public-oauth), then recreate the service.
-3. Connect using OAuth. Check the pending client ID and approve it using the
-   [operator commands](docs/docker.md#client-approval). Do not identify a client by its display name alone.
-4. Ask the agent to list the latest authorized Inbox message. Remove the label in Proton
-   and check that a **new** read no longer returns it. Removing a label cannot retract
-   information a client already received.
+- [Read attachments, search, draft and organize mail](docs/tools.md)
+- [Enable sending or change the access label](docs/docker.md#compose-configuration)
+- [Docker image tags, troubleshooting and backups](docs/docker.md)
+- [Security and privacy](SECURITY.md) · [Development](CONTRIBUTING.md)
 
-## Documentation
+This server supports one Bridge account. It uses a dedicated data volume and
+does not import previous installations. [GitHub Actions](https://github.com/FarisZR/protonmail-mcp/actions/workflows/docker.yml)
+publishes Linux AMD64 and ARM64 images at `ghcr.io/fariszr/protonmail-mcp:edge`.
 
-- [Deployment, configuration and troubleshooting](docs/docker.md)
-- [Mail tools and attachment examples](docs/tools.md)
-- [Access label, grants and security boundaries](SECURITY.md)
-- [Contributing and running tests](CONTRIBUTING.md)
-
-The project is maintained at [FarisZR/protonmail-mcp](https://github.com/FarisZR/protonmail-mcp).
-It is derived from [MailPouch](https://github.com/chandshy/mailpouch) by Charles Handshy
-and distributed under the [MIT license](LICENSE).
+Derived from [MailPouch](https://github.com/chandshy/mailpouch) by Charles Handshy.
+[MIT license](LICENSE).

@@ -3,8 +3,8 @@
 Start with the [initial Bridge login and setup](../README.md#quick-start).
 The [Compose file](../compose.yaml) pairs a headless Bridge container with
 `protonmail-mcp`. Bridge has no published ports. The MCP listener is mapped to
-host loopback on port 8788. The OpenAI tunnel and a TLS reverse proxy are separate
-services; Compose does not create them.
+host loopback on port 8788. The [optional ChatGPT guide](chatgpt.md) adds a tunnel client.
+You supply a TLS reverse proxy for public OAuth.
 
 ## Image tags
 
@@ -15,10 +15,39 @@ Pull requests build without publishing. Pushes to `main` publish `edge` and
 `sha-<full-commit>`. Published semantic-version releases also produce version
 tags and, for stable releases, `latest`. The workflow can also be started manually.
 
-To use a published build, set `PROTONMAIL_MCP_TAG` in `.env` and run
-`docker compose pull protonmail-mcp` instead of the local build step.
-For a private package, authenticate to GHCR with package read access first.
+The installer pulls the published image without a GitHub login. To update later,
+set `PROTONMAIL_MCP_TAG` in `.env`, then run `docker compose pull protonmail-mcp`
+and `docker compose up -d --wait protonmail-mcp`. With the tunnel enabled, use
+both Compose files as shown in the [ChatGPT guide](chatgpt.md).
 The workflow summary lists the published tags and digest.
+
+## Manual setup and credential repair
+
+These are the steps automated by `./setup.sh`. For a **new install**, copy
+`.env.example` to `.env`, restrict it with `chmod 600 .env`, and set a random
+hexadecimal `KEYRING_PASSPHRASE` before login. Do not overwrite an existing file.
+
+```sh
+docker compose pull
+docker compose run --rm --no-deps protonmail-bridge init
+# In Bridge: login (if needed), info, exit
+docker compose up -d --wait --wait-timeout 180 protonmail-bridge
+```
+
+For a **password correction** or a verified Bridge certificate change, repeat
+only the following block with the username from `info`. Use the same mailbox.
+The prompt expects your **Bridge** password, not your Proton account password.
+
+```sh
+docker compose run --rm --no-deps protonmail-mcp setup-bridge --username YOUR_BRIDGE_USERNAME
+docker compose up -d --force-recreate --wait protonmail-mcp
+docker compose exec protonmail-mcp protonmail-mcp doctor
+```
+
+If you lost the Bridge login details, stop the two services with
+`docker compose stop protonmail-mcp protonmail-bridge` before running the
+interactive Bridge command above. Do not start a second Bridge using the same
+vault. Never delete the volumes or change the keyring passphrase to troubleshoot.
 
 ## Persistent state
 
@@ -100,7 +129,7 @@ not load changed Compose variables.
 | `PROTONMAIL_MCP_PUBLIC_URL` | `http://127.0.0.1:8788` | Public OAuth origin. Use HTTPS outside loopback, no path. |
 | `PROTONMAIL_MCP_AI_ACCESS_LABEL` | `AI` | One Proton label name, not a folder path. |
 | `PROTONMAIL_MCP_AUTO_APPROVE_AGENTS` | `false` | Activate new clients without operator approval. |
-| `PROTONMAIL_MCP_PERMISSION_PRESET` | `supervised` | Maximum permissions for all clients. |
+| `PROTONMAIL_MCP_PERMISSION_PRESET` | `read_only` | Maximum permissions for all clients. |
 | `PROTONMAIL_MCP_BIND` | `127.0.0.1` | Host bind address. Keep it private. |
 | `PROTONMAIL_MCP_TAG` | `edge` | Image tag for `ghcr.io/fariszr/protonmail-mcp`. Prefer `sha-<full-commit>` for production. |
 | `KEYRING_PASSPHRASE` | unset | Optional Bridge keyring passphrase. Set before initialization and keep stable. |

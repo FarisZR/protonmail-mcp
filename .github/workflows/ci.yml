@@ -16,3 +16,12 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: docker compose config --quiet
+      - name: Validate installer and optional tunnel
+        run: |
+          sh -n setup.sh
+          sh -n docker/wait-for-mcp.sh
+          docker compose -f compose.yaml -f compose.tunnel.yaml config --quiet
+        env:
+          PROTONMAIL_MCP_PUBLIC_URL: https://auth.example.org
+          OPENAI_MCP_TUNNEL_ID: example
+          OPENAI_MCP_TUNNEL_KEY: example
