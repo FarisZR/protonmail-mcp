@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { AgentGrantStore } from "./grant-store.js";
 import { GrantManager } from "./grant-manager.js";
-import { ServiceAccountStore } from "./service-account-store.js";
 import { rmSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -9,7 +8,7 @@ import { randomBytes } from "crypto";
 import { writeOwnerOnlyJsonAtomically } from "../utils/atomic-json.js";
 
 function tmpPath(): string {
-  return join(tmpdir(), `mailpouch-grant-mgr-${randomBytes(6).toString("hex")}.json`);
+  return join(tmpdir(), `protonmail-mcp-grant-mgr-${randomBytes(6).toString("hex")}.json`);
 }
 
 function removeStoreFiles(storePath: string): void {
@@ -61,60 +60,6 @@ describe("GrantManager.check", () => {
     const r = mgr.check({ clientId: "pmc_1", tool: "get_emails", globalPreset: "full" });
     expect(r.allowed).toBe(true);
     expect(r.effectivePreset).toBe("full");
-  });
-
-  it("denies an orphaned service grant across tool, resource, and prompt checks while preserving interactive grants", () => {
-    const servicePath = tmpPath();
-    const serviceAccounts = new ServiceAccountStore(servicePath);
-    const { account } = serviceAccounts.issue({ name: "orphaned-credential", preset: "full" });
-    store.ensureActiveServiceGrant({
-      clientId: account.clientId,
-      clientName: account.clientName,
-      preset: account.preset,
-      conditions: account.conditions,
-    });
-    expect(store.get(account.clientId)?.credentialKind).toBe("service_account");
-    // Model a grant written by the prior schema: it has the exact historical
-    // service-account note but no explicit marker. The fallback must remain
-    // conservative until the next normal synchronization upgrades it.
-    const legacyGrantFile = JSON.parse(readFileSync(path, "utf-8")) as { grants: Array<Record<string, unknown>> };
-    delete legacyGrantFile.grants.find(entry => entry.clientId === account.clientId)!.credentialKind;
-    writeOwnerOnlyJsonAtomically(path, legacyGrantFile);
-    const manager = new GrantManager(store, serviceAccounts);
-    const serviceSurfaces = [
-      { name: "tool", context: { clientId: account.clientId, tool: "get_emails", globalPreset: "full" as const } },
-      { name: "resource", context: { clientId: account.clientId, tool: "get_folders", globalPreset: "full" as const } },
-      { name: "prompt", context: { clientId: account.clientId, tool: "get_emails", args: { folder: "INBOX" }, globalPreset: "full" as const } },
-    ];
-    try {
-      for (const surface of serviceSurfaces) {
-        expect(manager.check(surface.context).allowed, surface.name).toBe(true);
-      }
-
-      // Simulate only the credential-file half of an external revoke. The
-      // matching grant remains active on disk and the store's UI map remains
-      // stale, exactly the interrupted cross-file state we must fail closed.
-      const external = JSON.parse(readFileSync(servicePath, "utf-8")) as { accounts: Array<Record<string, unknown>> };
-      external.accounts = external.accounts.filter(entry => entry.clientId !== account.clientId);
-      writeOwnerOnlyJsonAtomically(servicePath, external);
-      expect(serviceAccounts.get(account.clientId)).toBeDefined();
-
-      for (const surface of serviceSurfaces) {
-        const result = manager.check(surface.context);
-        expect(result.allowed, surface.name).toBe(false);
-        expect(result.reason, surface.name).toMatch(/service-account credential.*revoked or is missing/i);
-      }
-
-      // An ordinary DCR/interactive grant has no credential marker and must
-      // not be denied simply because it is absent from ServiceAccountStore.
-      store.createPending({ clientId: "pmc_interactive", clientName: "Interactive" });
-      store.approve({ clientId: "pmc_interactive", preset: "full" });
-      expect(manager.check({
-        clientId: "pmc_interactive", tool: "get_emails", globalPreset: "full",
-      }).allowed).toBe(true);
-    } finally {
-      rmSync(servicePath, { force: true });
-    }
   });
 
   it("uses fresh durable snapshots for tool, resource, and prompt paths after an external revocation", () => {
@@ -225,8 +170,8 @@ describe("GrantManager.check", () => {
   it("intersects grant preset with global preset (global wins when stricter)", () => {
     store.createPending({ clientId: "pmc_1", clientName: "A" });
     store.approve({ clientId: "pmc_1", preset: "full" });
-    // Global preset is read_only — delete_email is not in read_only.
-    const r = mgr.check({ clientId: "pmc_1", tool: "delete_email", globalPreset: "read_only" });
+    // Global preset is read_only — move_to_trash is not in read_only.
+    const r = mgr.check({ clientId: "pmc_1", tool: "move_to_trash", globalPreset: "read_only" });
     expect(r.allowed).toBe(false);
   });
 
@@ -261,9 +206,9 @@ describe("GrantManager.check", () => {
     store.approve({
       clientId: "pmc_1",
       preset: "full",
-      toolOverrides: { delete_email: true },
+      toolOverrides: { move_to_trash: true },
     });
-    const r = mgr.check({ clientId: "pmc_1", tool: "delete_email", globalPreset: "read_only" });
+    const r = mgr.check({ clientId: "pmc_1", tool: "move_to_trash", globalPreset: "read_only" });
     expect(r.allowed).toBe(false);
     expect(r.reason).toMatch(/global preset/i);
   });
@@ -273,22 +218,11 @@ describe("GrantManager.check", () => {
     store.approve({
       clientId: "pmc_1",
       preset: "full",
-      toolOverrides: { delete_email: false },
+      toolOverrides: { move_to_trash: false },
     });
-    const r = mgr.check({ clientId: "pmc_1", tool: "delete_email", globalPreset: "full" });
+    const r = mgr.check({ clientId: "pmc_1", tool: "move_to_trash", globalPreset: "full" });
     expect(r.allowed).toBe(false);
     expect(r.reason).toMatch(/explicitly denied/i);
-  });
-
-  it("applies a saved legacy alias override to the canonical tool", () => {
-    store.createPending({ clientId: "pmc_1", clientName: "A" });
-    store.approve({
-      clientId: "pmc_1",
-      preset: "full",
-      toolOverrides: { bulk_delete: false } as never,
-    });
-    expect(mgr.check({ clientId: "pmc_1", tool: "bulk_delete", globalPreset: "full" }).allowed).toBe(false);
-    expect(mgr.check({ clientId: "pmc_1", tool: "bulk_delete_emails", globalPreset: "full" }).allowed).toBe(false);
   });
 
   it("auto-expires a grant whose expiresAt has passed", () => {
@@ -344,14 +278,14 @@ describe("GrantManager.check", () => {
     store.createPending({ clientId: "pmc_1", clientName: "A" });
     store.approve({
       clientId: "pmc_1",
-      preset: "read_only",
+      preset: "full",
       conditions: { folderAllowlist: ["INBOX"] },
     });
-    const r = mgr.check({ clientId: "pmc_1", tool: "get_connection_status", globalPreset: "full" });
+    const r = mgr.check({ clientId: "pmc_1", tool: "send_email", globalPreset: "full" });
     expect(r.allowed).toBe(true);
   });
 
-  it("fails closed for whole-mailbox analytics and folder metadata under a folder allowlist", () => {
+  it("fails closed for whole-mailbox folder metadata under a folder allowlist", () => {
     store.createPending({ clientId: "pmc_1", clientName: "A" });
     store.approve({
       clientId: "pmc_1",
@@ -360,9 +294,7 @@ describe("GrantManager.check", () => {
     });
 
     for (const tool of [
-      "get_email_stats", "get_email_analytics", "get_volume_trends", "get_contacts",
-      "get_correspondence_profile", "get_unread_count", "list_labels", "get_folders",
-      "sync_folders", "fts_rebuild", "fts_status",
+      "get_unread_count", "list_labels", "get_folders",
     ]) {
       expect(mgr.check({ clientId: "pmc_1", tool, globalPreset: "full" }), tool).toMatchObject({
         allowed: false,
@@ -406,13 +338,10 @@ describe("GrantManager.check", () => {
       conditions: { folderAllowlist: ["INBOX"] },
     });
     const r = mgr.check({
-      clientId: "pmc_1", tool: "delete_email", globalPreset: "full",
+      clientId: "pmc_1", tool: "move_to_trash", globalPreset: "full",
       args: { emailId: "42" },
     });
     expect(r.allowed).toBe(false);
-    // The dynamic Trash destination is evaluated only after the source. This
-    // keeps an omitted source from being treated as safely scoped merely
-    // because the ultimate special-use folder is also unresolved.
     expect(r.reason).toMatch(/sourceFolder.*explicit non-empty/i);
   });
 
@@ -425,7 +354,7 @@ describe("GrantManager.check", () => {
     // INBOX+Sent, so an INBOX-only grant remains usable when its seed is INBOX.
     for (const tool of [
       "get_email_by_id", "download_attachment", "get_thread",
-      "extract_action_items", "extract_meeting", "reply_to_email", "forward_email",
+      "reply_to_email", "forward_email",
     ]) {
       expect(
         mgr.check({ clientId: "pmc_1", tool, globalPreset: "full", args: { emailId: "42" } }).allowed,
@@ -470,14 +399,6 @@ describe("GrantManager.check", () => {
 
     expect(mgr.check({ ...base, tool: "get_emails_by_label", args: { label: "Work" } }).allowed).toBe(true);
     expect(mgr.check({ ...base, tool: "get_emails_by_label", args: { label: "Secret" } }).allowed).toBe(false);
-    // fts_search supplies the final allowlist to the index when no folder is
-    // given; an explicit request outside it is still rejected here.
-    expect(mgr.check({ ...base, tool: "fts_search", args: { query: "invoice" } }).allowed).toBe(true);
-    expect(mgr.check({ ...base, tool: "fts_search", args: { query: "invoice", folder: "Archive" } }).allowed).toBe(false);
-    // The drafts handler filters its fixed Proton scheduled-mail candidates
-    // before probing them, so policy marks that scope explicitly rather than
-    // using the broad folder-agnostic fallback.
-    expect(mgr.check({ ...base, tool: "list_proton_scheduled" }).allowed).toBe(true);
   });
 
   it("fails closed for a draft destination that cannot be proven allowlisted", () => {
@@ -527,7 +448,6 @@ describe("GrantManager.check", () => {
       { tool: "remove_label", args: { label: "Work" } },
       { tool: "bulk_remove_label", args: { label: "Work" } },
       { tool: "create_folder", args: { folderName: "Folders/New" } },
-      { tool: "delete_folder", args: { folderName: "Folders/Old" } },
       { tool: "rename_folder", args: { oldName: "Folders/Old", newName: "Folders/New" } },
     ];
     for (const { tool, args } of allowed) {
@@ -541,14 +461,11 @@ describe("GrantManager.check", () => {
       args: { sourceFolder: "INBOX", label: " Work" },
     }).allowed).toBe(false);
 
-    // `delete_email`, `bulk_delete_emails`, `empty_trash`, and `save_draft`
+    // `move_to_trash`, `bulk_move_to_trashs`, `empty_trash`, and `save_draft`
     // resolve a special-use mailbox from the active IMAP server. The grant
     // gate intentionally has no account-folder lookup, so even an English
     // special-use name in the allowlist cannot stand in for a physical path.
     for (const { tool, args } of [
-      { tool: "delete_email", args: { sourceFolder: "INBOX" } },
-      { tool: "bulk_delete_emails", args: { sourceFolder: "INBOX" } },
-      { tool: "empty_trash", args: {} },
       { tool: "save_draft", args: {} },
     ]) {
       expect(mgr.check({ ...base, tool, args }).allowed, tool).toBe(false);
@@ -572,8 +489,6 @@ describe("GrantManager.check", () => {
       { tool: "move_to_label", args: { sourceFolder: "INBOX", label: "Work" } },
       { tool: "remove_label", args: { label: "Work" } },
       { tool: "archive_email", args: { sourceFolder: "INBOX" } },
-      { tool: "delete_email", args: { sourceFolder: "INBOX" } },
-      { tool: "empty_trash", args: {} },
       { tool: "rename_folder", args: { oldName: "INBOX", newName: "Folders/Work" } },
       { tool: "save_draft", args: {} },
     ]) {
@@ -594,9 +509,6 @@ describe("GrantManager.check", () => {
     const base = { clientId: "pmc_localized", globalPreset: "full" as const };
 
     for (const { tool, args } of [
-      { tool: "delete_email", args: { sourceFolder: "INBOX" } },
-      { tool: "bulk_delete_emails", args: { sourceFolder: "INBOX" } },
-      { tool: "empty_trash", args: {} },
       { tool: "save_draft", args: {} },
     ]) {
       expect(mgr.check({ ...base, tool, args })).toMatchObject({
@@ -606,14 +518,14 @@ describe("GrantManager.check", () => {
     }
   });
 
-  it("scopes sync_emails including its implicit INBOX default", () => {
+  it("scopes get_emails including its implicit INBOX default", () => {
     store.createPending({ clientId: "pmc_inbox", clientName: "INBOX sync" });
     store.approve({
       clientId: "pmc_inbox",
       preset: "full",
       conditions: { folderAllowlist: ["INBOX"] },
     });
-    const inbox = { clientId: "pmc_inbox", tool: "sync_emails", globalPreset: "full" as const };
+    const inbox = { clientId: "pmc_inbox", tool: "get_emails", globalPreset: "full" as const };
     expect(mgr.check(inbox).allowed).toBe(true);
     expect(mgr.check({ ...inbox, args: { folder: "Archive" } }).allowed).toBe(false);
 
@@ -623,7 +535,7 @@ describe("GrantManager.check", () => {
       preset: "full",
       conditions: { folderAllowlist: ["Archive"] },
     });
-    const archive = { clientId: "pmc_archive", tool: "sync_emails", globalPreset: "full" as const };
+    const archive = { clientId: "pmc_archive", tool: "get_emails", globalPreset: "full" as const };
     // Omitted means INBOX, not "any configured folder".
     expect(mgr.check(archive).allowed).toBe(false);
     expect(mgr.check({ ...archive, args: { folder: "Archive" } }).allowed).toBe(true);
@@ -695,38 +607,6 @@ describe("GrantManager.check", () => {
     expect(result.reason).toMatch(/quota ledger is unavailable; denied fail-closed/i);
   });
 
-  it("shares a durable canonical bucket between an alias invocation and a legacy alias cap key", () => {
-    // Simulate a legacy/manual grant file from before alias keys were
-    // normalized at the Settings write boundary.
-    writeFileSync(path, JSON.stringify({
-      version: 1,
-      grants: [{
-        clientId: "pmc_1",
-        clientName: "A",
-        status: "active",
-        preset: "full",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        totalCalls: 0,
-        conditions: { maxCallsPerHourByTool: { bulk_delete: 1 } },
-      }],
-    }), "utf-8");
-    // The beforeEach store loaded before this raw fixture, so use a fresh
-    // instance to exercise disk reload exactly as a daemon restart would.
-    store.close();
-    store = new AgentGrantStore(path);
-    mgr = new GrantManager(store);
-
-    expect(mgr.check({ clientId: "pmc_1", tool: "bulk_delete", globalPreset: "full" }).allowed).toBe(true);
-    store.close();
-
-    // A fresh connection must retain the alias call's durable canonical slot.
-    store = new AgentGrantStore(path);
-    mgr = new GrantManager(store);
-    const canonicalAttempt = mgr.check({ clientId: "pmc_1", tool: "bulk_delete_emails", globalPreset: "full" });
-    expect(canonicalAttempt.allowed).toBe(false);
-    expect(canonicalAttempt.reason).toMatch(/bulk_delete_emails.*cap of 1/i);
-  });
-
   it("keeps hourly buckets isolated per client", () => {
     for (const clientId of ["pmc_a", "pmc_b"]) {
       store.createPending({ clientId, clientName: clientId });
@@ -748,9 +628,9 @@ describe("GrantManager.check", () => {
     store.approve({
       clientId: "pmc_1",
       preset: "full",
-      conditions: { maxCallsPerHourByTool: { delete_email: 1 } },
+      conditions: { maxCallsPerHourByTool: { move_to_trash: 1 } },
     });
-    const allowedCtx = { clientId: "pmc_1", tool: "delete_email", globalPreset: "full" as const };
+    const allowedCtx = { clientId: "pmc_1", tool: "move_to_trash", globalPreset: "full" as const };
 
     // The normal dispatcher performs this preflight before the server-wide
     // permission and destructive-confirmation gates, so it must not charge.
@@ -796,16 +676,16 @@ describe("GrantManager.check", () => {
   // ── PERM-013: custom preset must not widen via intersection ─────────────────
   it("does not let a custom grant preset inherit another preset's enabled map", () => {
     store.createPending({ clientId: "pmc_1", clientName: "A" });
-    // grant preset = custom, with delete_email explicitly disabled. The global
-    // preset (supervised) DOES allow delete_email. The old rank table treated
+    // grant preset = custom, with move_to_trash explicitly disabled. The global
+    // preset (supervised) DOES allow move_to_trash. The old rank table treated
     // custom == full, so intersectPresets returned "supervised" and the gate
     // consulted supervised's map — re-enabling the tool the user disabled.
     store.approve({
       clientId: "pmc_1",
       preset: "custom",
-      toolOverrides: { delete_email: false },
+      toolOverrides: { move_to_trash: false },
     });
-    const r = mgr.check({ clientId: "pmc_1", tool: "delete_email", globalPreset: "supervised" });
+    const r = mgr.check({ clientId: "pmc_1", tool: "move_to_trash", globalPreset: "supervised" });
     expect(r.allowed).toBe(false);
   });
 

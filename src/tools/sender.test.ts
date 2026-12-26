@@ -57,8 +57,8 @@ describe("someSenderToolUsable", () => {
     const only = (name: string) => (tool: string) => tool === name;
     expect(someSenderToolUsable(only("send_email"), only("reply_to_email"))).toBe(false);
     expect(someSenderToolUsable(only("send_email"), only("send_email"))).toBe(true);
-    expect(someSenderToolUsable(only("schedule_email"))).toBe(true);
-    expect(someSenderToolUsable(only("send_test_email"))).toBe(false);
+    expect(someSenderToolUsable(only("reply_to_email"))).toBe(true);
+    expect(someSenderToolUsable(only("save_draft"))).toBe(false);
   });
 });
 
@@ -66,7 +66,7 @@ describe("withSenderAddressHints", () => {
   const defs: ToolDef[] = [...sending.defs, ...drafts.defs];
 
   it("adds the addresses as examples, without a restrictive enum or pattern, to every sender tool", () => {
-    const out = withSenderAddressHints(defs, ADDRESSES, { login: "me@proton.me", enumerate: true });
+    const out = withSenderAddressHints(defs, ADDRESSES, "me@proton.me");
     const withFrom = out.filter(d => (d.inputSchema as { properties: Record<string, unknown> }).properties.from);
     expect(withFrom.map(d => d.name).sort()).toEqual([...SENDER_TOOLS].sort());
     for (const def of withFrom) {
@@ -77,16 +77,15 @@ describe("withSenderAddressHints", () => {
       expect(from.description).toContain("work@example.com");
     }
     // Other tools and the original definitions are untouched.
-    expect(out.find(d => d.name === "send_test_email")).toBe(defs.find(d => d.name === "send_test_email"));
+    expect(out.find(d => d.name === "save_draft")).toBe(defs.find(d => d.name === "save_draft"));
     expect((defs[0].inputSchema as { properties: { from: { examples?: unknown } } }).properties.from.examples).toBeUndefined();
   });
 
-  it("describes without examples for multi-account setups and always includes the login", () => {
-    const out = withSenderAddressHints(defs, ["work@example.com"], { login: "me@proton.me", enumerate: false, accountLabel: "personal" });
+  it("includes the login even when the address list omits it", () => {
+    const out = withSenderAddressHints(defs, ["work@example.com"], "me@proton.me");
     const from = (out.find(d => d.name === "send_email")!.inputSchema as { properties: { from: { examples?: string[]; description: string } } }).properties.from;
-    expect(from.examples).toBeUndefined();
+    expect(from.examples).toEqual(["me@proton.me", "work@example.com"]);
     expect(from.description).toContain("me@proton.me, work@example.com");
-    expect(from.description).toContain("account personal");
   });
 });
 

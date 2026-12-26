@@ -1,5 +1,5 @@
 /**
- * Sending tools: send_email, reply_to_email, forward_email, send_test_email.
+ * Sending tools: send_email, reply_to_email, forward_email.
  *
  * Unrestricted callers retain the pre-refactor behavior. Folder-restricted
  * callers must identify an allowlisted source mailbox before a reply/forward
@@ -147,27 +147,11 @@ export const defs: ToolDef[] = [
     },
     outputSchema: ACTION_RESULT_SCHEMA,
   },
-  {
-    name: "send_test_email",
-    title: "Send Test Email",
-    description:
-      "Send a test email to verify SMTP is working. Returns messageId on success. Use before relying on send_email in automated workflows.",
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    inputSchema: {
-      type: "object",
-      properties: {
-        to: { type: "string", description: "Recipient address for the test" },
-        customMessage: { type: "string", description: "Optional custom message body" },
-      },
-      required: ["to"],
-    },
-    outputSchema: ACTION_RESULT_SCHEMA,
-  },
 ];
 
 export const handlers: Record<string, ToolHandler> = {
   send_email: async (ctx) => {
-    const { args, smtpService, actionOk, MAX_SUBJECT_LENGTH, MAX_BODY_LENGTH, invalidateAnalytics } = ctx;
+    const { args, smtpService, actionOk, MAX_SUBJECT_LENGTH, MAX_BODY_LENGTH } = ctx;
     const seAttErr = validateAttachments(args.attachments);
     if (seAttErr) throw new McpError(ErrorCode.InvalidParams, seAttErr);
     if (!args.to || typeof args.to !== "string" || !(args.to as string).trim()) {
@@ -222,12 +206,11 @@ export const handlers: Record<string, ToolHandler> = {
       return { content: [{ type: "text" as const, text: "Email delivery failed" }], isError: true };
     }
     ctx.recordMailDelivery?.(result.messageId);
-    invalidateAnalytics();
     return actionOk(result.messageId);
   },
 
   reply_to_email: async (ctx) => {
-    const { args, imapService, smtpService, config, actionOk, MAX_BODY_LENGTH, MAX_SUBJECT_LENGTH, invalidateAnalytics } = ctx;
+    const { args, imapService, smtpService, config, actionOk, MAX_BODY_LENGTH, MAX_SUBJECT_LENGTH } = ctx;
     const emailId = requireNumericEmailId(args.emailId);
     const sourceFolder = optionalFolderHint(args.folder);
     requireReplyOrForwardSourceFolder(ctx, sourceFolder, "reply_to_email");
@@ -302,12 +285,11 @@ export const handlers: Record<string, ToolHandler> = {
       await imapService.setFlag(emailId, '\\Answered', true, original.folder).catch((err) =>
         logger.warn(`reply_to_email: failed to set \\Answered on ${emailId}: ${err instanceof Error ? err.message : String(err)}`, 'Sending'));
     }
-    invalidateAnalytics();
     return actionOk(result.messageId);
   },
 
   forward_email: async (ctx) => {
-    const { args, imapService, smtpService, actionOk, MAX_SUBJECT_LENGTH, MAX_BODY_LENGTH, invalidateAnalytics } = ctx;
+    const { args, imapService, smtpService, actionOk, MAX_SUBJECT_LENGTH, MAX_BODY_LENGTH } = ctx;
     const fwdId = requireNumericEmailId(args.emailId);
     const sourceFolder = optionalFolderHint(args.folder);
     requireReplyOrForwardSourceFolder(ctx, sourceFolder, "forward_email");
@@ -376,28 +358,6 @@ export const handlers: Record<string, ToolHandler> = {
       await imapService.setFlag(fwdId, '$Forwarded', true, fwdOriginal.folder).catch((err) =>
         logger.warn(`forward_email: failed to set $Forwarded on ${fwdId}: ${err instanceof Error ? err.message : String(err)}`, 'Sending'));
     }
-    invalidateAnalytics();
     return actionOk(fwdResult.messageId);
-  },
-
-  send_test_email: async (ctx) => {
-    const { args, smtpService, actionOk, invalidateAnalytics } = ctx;
-    if (!isValidEmail(args.to as string)) {
-      throw new McpError(ErrorCode.InvalidParams, `Invalid recipient email address: ${args.to}`);
-    }
-    if (args.customMessage !== undefined && typeof args.customMessage !== "string") {
-      throw new McpError(ErrorCode.InvalidParams, "'customMessage' must be a string when provided.");
-    }
-    const result = await smtpService.sendTestEmail(
-      args.to as string,
-      args.customMessage as string | undefined,
-      ctx.mailAccessLabel,
-    );
-    if (!result.success) {
-      return { content: [{ type: "text" as const, text: "Test email failed" }], isError: true };
-    }
-    ctx.recordMailDelivery?.(result.messageId);
-    invalidateAnalytics();
-    return actionOk(result.messageId);
   },
 };

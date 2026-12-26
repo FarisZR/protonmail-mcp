@@ -9,58 +9,34 @@
  * Uses the actual StreamableHTTPServerTransport — no mocking of the SDK.
  */
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { startHttpTransport, type HttpTransportHandle, clientIp } from "./http.js";
-import { ServiceAccountStore } from "../agents/service-account-store.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createMailServer } from "../server.js";
+import { SimpleIMAPService } from "../services/simple-imap-service.js";
 import { AgentGrantStore } from "../agents/grant-store.js";
 import { AddressInfo, createServer } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
 import { createHash, randomBytes } from "crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import type { IncomingMessage } from "http";
 import { writeOwnerOnlyJsonAtomically } from "../utils/atomic-json.js";
 
-/** Temp service-account store files to clean up after the suite. */
-const saStorePaths: string[] = [];
-function newServiceAccountStore(): ServiceAccountStore {
-  const p = join(tmpdir(), `mp-sa-test-${randomBytes(6).toString("hex")}.json`);
-  saStorePaths.push(p);
-  return new ServiceAccountStore(p);
-}
-function newServiceAccountStoreWithPath(): { serviceAccounts: ServiceAccountStore; path: string } {
-  const p = join(tmpdir(), `mp-sa-test-${randomBytes(6).toString("hex")}.json`);
-  saStorePaths.push(p);
-  return { serviceAccounts: new ServiceAccountStore(p), path: p };
-}
+const testStorePaths: string[] = [];
 function newGrantStore(): AgentGrantStore {
   const p = join(tmpdir(), `mp-grants-test-${randomBytes(6).toString("hex")}.json`);
-  saStorePaths.push(p);
+  testStorePaths.push(p);
   return new AgentGrantStore(p);
 }
 function newGrantStoreWithPath(): { grants: AgentGrantStore; path: string } {
   const p = join(tmpdir(), `mp-grants-test-${randomBytes(6).toString("hex")}.json`);
-  saStorePaths.push(p);
+  testStorePaths.push(p);
   return { grants: new AgentGrantStore(p), path: p };
 }
-/** Fetch an access token via the client_credentials grant (HTTP Basic). */
-async function clientCredentialsToken(url: string, clientId: string, secret: string, issuingIp?: string): Promise<{ status: number; token: string }> {
-  const res = await fetch(`${url}/oauth/token`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Authorization: "Basic " + Buffer.from(`${clientId}:${secret}`).toString("base64"),
-      ...(issuingIp ? { "X-Forwarded-For": issuingIp } : {}),
-    },
-    body: "grant_type=client_credentials",
-  });
-  let token = "";
-  try { token = ((await res.json()) as { access_token?: string }).access_token ?? ""; } catch { /* error body */ }
-  return { status: res.status, token };
-}
-
 async function mcpInitialize(url: string, token: string, callerIp?: string): Promise<Response> {
   return fetch(`${url}/mcp`, {
     method: "POST",
@@ -197,7 +173,7 @@ async function freePort(): Promise<number> {
 }
 
 function buildServer(): McpServer {
-  const srv = new McpServer({ name: "mailpouch-test", version: "0.0.0" }, {
+  const srv = new McpServer({ name: "protonmail-mcp-test", version: "0.0.0" }, {
     capabilities: { tools: { listChanged: false } },
   });
   srv.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
@@ -252,8 +228,8 @@ describe("clientIp — X-Forwarded-For trust model", () => {
 
 afterEach(() => {
   // Clean up any temp service-account stores created during a test.
-  while (saStorePaths.length) {
-    const p = saStorePaths.pop();
+  while (testStorePaths.length) {
+    const p = testStorePaths.pop();
     if (!p) continue;
     for (const suffix of ["", ".quota.sqlite", ".quota.sqlite-wal", ".quota.sqlite-shm", ".quota.sqlite-journal"]) {
       try { rmSync(p + suffix, { recursive: suffix === "", force: true }); } catch { /* ignore */ }
@@ -268,6 +244,66 @@ describe("HTTP transport", () => {
     if (handle) {
       await handle.close();
       handle = null;
+    }
+  });
+
+  it("serves only mail through PKCE and rechecks label access on the next attachment chunk", async () => {
+    const home = mkdtempSync(join(tmpdir(), "protonmail-mcp-"));
+    vi.stubEnv("HOME", home);
+    const grants = new AgentGrantStore(join(home, "grants.json"));
+    const client = new Client({ name: "integration", version: "1" });
+    try {
+      const port = await freePort();
+      const imap = new SimpleIMAPService();
+      let approved = true;
+      const attachment = Buffer.alloc(700_000, "a");
+      vi.spyOn(imap, "syncFolders").mockResolvedValue([
+        { path: "INBOX", name: "INBOX", totalMessages: 2, unreadMessages: 0 },
+      ]);
+      vi.spyOn(imap, "getLabelUidScopes").mockImplementation(async function* (_, label) {
+        expect(label).toBe("Labels/AI");
+        yield { folder: "INBOX", uidValidity: 1n, uids: approved ? ["42"] : [], unread: 0 };
+      });
+      vi.spyOn(imap, "scopeIdentities").mockReturnValue(new Map([["42", "proton-id"]]));
+      vi.spyOn(imap, "readLabelIdentities").mockImplementation(async () => new Set(approved ? ["proton-id"] : []));
+      const download = vi.spyOn(imap, "downloadAttachment").mockResolvedValue({
+        content: attachment, size: attachment.length, filename: "notes.txt", contentType: "text/plain",
+      });
+      const { createSession } = createMailServer({
+        id: "primary", identity: "id", imap, config: { smtp: { username: "test@example.org" } },
+      } as Parameters<typeof createMailServer>[0], grants, {
+        folder: "Labels/AI", preset: "read_only", port, host: "127.0.0.1", issuer: undefined, autoApprove: true,
+      });
+      handle = await startHttpTransport({ server: createSession(), createServer: createSession, port,
+        oauthEnabled: true, agentGrants: grants, autoApproveAgents: true });
+      const { token } = await issuePendingInteractiveToken("http://127.0.0.1:" + port);
+      await client.connect(new StreamableHTTPClientTransport(new URL(handle.url), {
+        requestInit: { headers: { Authorization: "Bearer " + token } },
+      }));
+      expect(client.getServerVersion()?.name).toBe("protonmail-mcp");
+      expect(client.getServerCapabilities()).not.toHaveProperty("prompts");
+      expect(client.getServerCapabilities()).not.toHaveProperty("resources");
+      const { tools } = await client.listTools();
+      const names = tools.map(t => t.name);
+      expect(names).toContain("download_attachment");
+      for (const name of ["send_email", "start_bridge", "get_logs", "pass_get", "schedule_email"]) {
+        expect(names).not.toContain(name);
+      }
+      const args = { email_id: "42", folder: "INBOX", attachment_index: 0, format: "text" };
+      const call = (offset: number) => client.callTool({ name: "download_attachment", arguments: { ...args, offset } });
+      const first = await call(0);
+      expect(first.structuredContent).toMatchObject({ size: attachment.length, nextOffset: 24_000, encoding: "utf8" });
+      const next = await call(24_000);
+      expect(next.structuredContent).toMatchObject({ nextOffset: 48_000 });
+      approved = false;
+      expect((await call(48_000)).isError).toBe(true);
+      expect(download).toHaveBeenCalledTimes(2);
+      expect((await client.callTool({ name: "send_email", arguments: {} })).isError).toBe(true);
+    } finally {
+      await client.close();
+      grants.close();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
@@ -364,20 +400,16 @@ describe("HTTP transport", () => {
     expect(handle.issuer).toContain("127.0.0.1");
   });
 
-  it("dispatches an authed tools/list round-trip via a client_credentials token", async () => {
+  it("dispatches an authed tools/list round-trip via a PKCE token", async () => {
     const port = await freePort();
-    const sa = newServiceAccountStore();
-    const { account, clientSecret } = sa.issue({ name: "round-trip", preset: "full" });
     handle = await startHttpTransport({
       server: buildServer(),
       port,
       host: "127.0.0.1",
       oauthEnabled: true,
-      serviceAccounts: sa,
     });
     const url = `http://127.0.0.1:${port}`;
-    const { status, token } = await clientCredentialsToken(url, account.clientId, clientSecret);
-    expect(status).toBe(200);
+    const { token } = await issuePendingInteractiveToken(url);
     expect(token).toBeTruthy();
     // StreamableHTTP requires the client to first POST an `initialize` message,
     // carrying the issued bearer.
@@ -402,26 +434,6 @@ describe("HTTP transport", () => {
     expect(initRes.status).toBeLessThan(400);
   });
 
-  it("accepts a service-account token when OAuth and MCP use different proxy IPs", async () => {
-    const port = await freePort();
-    const serviceAccounts = newServiceAccountStore();
-    const grants = newGrantStore();
-    const { account, clientSecret } = serviceAccounts.issue({ name: "split-proxy", preset: "read_only" });
-    grants.ensureActiveServiceGrant({
-      clientId: account.clientId, clientName: account.clientName, preset: account.preset,
-    });
-    handle = await startHttpTransport({
-      server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true,
-      serviceAccounts, agentGrants: grants,
-    });
-    const url = `http://127.0.0.1:${port}`;
-    const issued = await clientCredentialsToken(url, account.clientId, clientSecret, "192.0.2.10");
-    expect(issued.status).toBe(200);
-    const response = await mcpInitialize(url, issued.token, "192.0.2.20");
-    expect(response.status).toBe(200);
-    await response.text();
-  });
-
   it("accepts a PKCE token when OAuth and MCP use different proxy IPs", async () => {
     const port = await freePort();
     handle = await startHttpTransport({
@@ -437,38 +449,28 @@ describe("HTTP transport", () => {
 
   it("freshly rejects and revokes existing bearer tokens after an external grant revocation", async () => {
     const port = await freePort();
-    const serviceAccounts = newServiceAccountStore();
     const { grants, path } = newGrantStoreWithPath();
-    const { account, clientSecret } = serviceAccounts.issue({ name: "externally-revoked", preset: "full" });
-    grants.ensureActiveServiceGrant({
-      clientId: account.clientId,
-      clientName: account.clientName,
-      preset: account.preset,
-      conditions: account.conditions,
-    });
     handle = await startHttpTransport({
       server: buildServer(),
       port,
       host: "127.0.0.1",
       oauthEnabled: true,
-      serviceAccounts,
       agentGrants: grants,
     });
     const url = `http://127.0.0.1:${port}`;
-    const first = await clientCredentialsToken(url, account.clientId, clientSecret);
-    const second = await clientCredentialsToken(url, account.clientId, clientSecret);
-    expect(first.status).toBe(200);
-    expect(second.status).toBe(200);
+    const first = await issuePendingInteractiveToken(url);
+    grants.approve({ clientId: first.clientId, preset: "full" });
+    const second = { token: await exchangeCodeForClient(url, first.clientId) };
 
     // Simulate another process writing the authoritative grant file. This
     // intentionally emits no in-process notification, proving the bearer
     // gate's fresh snapshot instead of its existing notification fast path.
     const external = JSON.parse(readFileSync(path, "utf-8")) as { grants: Array<Record<string, unknown>> };
-    const grant = external.grants.find(candidate => candidate.clientId === account.clientId)!;
+    const grant = external.grants.find(candidate => candidate.clientId === first.clientId)!;
     grant.status = "revoked";
     grant.revokedAt = new Date().toISOString();
     writeOwnerOnlyJsonAtomically(path, external);
-    expect(grants.get(account.clientId)?.status).toBe("active");
+    expect(grants.get(first.clientId)?.status).toBe("active");
 
     expect((await mcpInitialize(url, first.token)).status).toBe(401);
     // The first definitive revoked snapshot purges every cached bearer for
@@ -476,95 +478,14 @@ describe("HTTP transport", () => {
     expect((await mcpInitialize(url, second.token)).status).toBe(401);
   });
 
-  it("freshly revokes orphaned service-account bearers after an external credential deletion", async () => {
-    const port = await freePort();
-    const { serviceAccounts, path: servicePath } = newServiceAccountStoreWithPath();
-    const { grants } = newGrantStoreWithPath();
-    const { account, clientSecret } = serviceAccounts.issue({ name: "externally-deleted-service-account", preset: "full" });
-    grants.ensureActiveServiceGrant({
-      clientId: account.clientId,
-      clientName: account.clientName,
-      preset: account.preset,
-      conditions: account.conditions,
-    });
-    handle = await startHttpTransport({
-      server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts, agentGrants: grants,
-    });
-    const url = `http://127.0.0.1:${port}`;
-    const first = await clientCredentialsToken(url, account.clientId, clientSecret);
-    const second = await clientCredentialsToken(url, account.clientId, clientSecret);
-    expect(first.status).toBe(200);
-    expect(second.status).toBe(200);
-    expect(grants.getAuthorizationSnapshot(account.clientId)).toMatchObject({
-      kind: "present", grant: { credentialKind: "service_account", status: "active" },
-    });
-
-    // Simulate an interrupted cross-file revoke: an external process removes
-    // the credential but has not yet changed the matching active grant. No
-    // AgentGrant notification is emitted and serviceAccounts.get() is stale.
-    const savedServiceFile = JSON.parse(readFileSync(servicePath, "utf-8"));
-    const external = JSON.parse(readFileSync(servicePath, "utf-8")) as { accounts: Array<Record<string, unknown>> };
-    external.accounts = external.accounts.filter(entry => entry.clientId !== account.clientId);
-    writeOwnerOnlyJsonAtomically(servicePath, external);
-    expect(serviceAccounts.get(account.clientId)).toBeDefined();
-
-    expect((await mcpInitialize(url, first.token)).status).toBe(401);
-    // A definitive missing credential revokes every bearer for the client.
-    expect((await mcpInitialize(url, second.token)).status).toBe(401);
-
-    // Restore the credential file. The old bearer stays revoked, but a fresh
-    // client_credentials exchange recovers normally once durable authority is
-    // consistent again.
-    writeOwnerOnlyJsonAtomically(servicePath, savedServiceFile);
-    expect((await mcpInitialize(url, first.token)).status).toBe(401);
-    const recovered = await clientCredentialsToken(url, account.clientId, clientSecret);
-    expect(recovered.status).toBe(200);
-    expect((await mcpInitialize(url, recovered.token)).status).toBeLessThan(400);
-  });
-
-  it("fails closed on an unavailable service-account source without purging its bearer", async () => {
-    const port = await freePort();
-    const { serviceAccounts, path: servicePath } = newServiceAccountStoreWithPath();
-    const { grants } = newGrantStoreWithPath();
-    const { account, clientSecret } = serviceAccounts.issue({ name: "transient-service-source", preset: "full" });
-    grants.ensureActiveServiceGrant({
-      clientId: account.clientId,
-      clientName: account.clientName,
-      preset: account.preset,
-      conditions: account.conditions,
-    });
-    handle = await startHttpTransport({
-      server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts, agentGrants: grants,
-    });
-    const url = `http://127.0.0.1:${port}`;
-    const issued = await clientCredentialsToken(url, account.clientId, clientSecret);
-    expect(issued.status).toBe(200);
-    const goodServiceFile = JSON.parse(readFileSync(servicePath, "utf-8"));
-
-    writeFileSync(servicePath, "{ malformed", "utf-8");
-    // The credential exchange itself must not mint a new bearer from its
-    // stale in-memory map while the authoritative source is unavailable.
-    expect((await clientCredentialsToken(url, account.clientId, clientSecret)).status).toBe(401);
-    expect((await mcpInitialize(url, issued.token)).status).toBe(401);
-
-    // This is not definitive revocation. Restoring the exact credential file
-    // must make the same cached bearer usable again without a new OAuth flow.
-    writeOwnerOnlyJsonAtomically(servicePath, goodServiceFile);
-    expect((await mcpInitialize(url, issued.token)).status).toBeLessThan(400);
-  });
-
   it("fails closed on corrupt or unreadable fresh grants without irreversibly purging the bearer", async () => {
     const port = await freePort();
-    const serviceAccounts = newServiceAccountStore();
     const { grants, path } = newGrantStoreWithPath();
-    const { account, clientSecret } = serviceAccounts.issue({ name: "transient-grant-file", preset: "full" });
-    grants.ensureActiveServiceGrant({ clientId: account.clientId, clientName: account.clientName, preset: account.preset });
     handle = await startHttpTransport({
-      server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts, agentGrants: grants,
+      server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, agentGrants: grants,
     });
     const url = `http://127.0.0.1:${port}`;
-    const issued = await clientCredentialsToken(url, account.clientId, clientSecret);
-    expect(issued.status).toBe(200);
+    const issued = await issuePendingInteractiveToken(url);
     const goodGrantFile = JSON.parse(readFileSync(path, "utf-8"));
 
     writeFileSync(path, "{ malformed", "utf-8");
@@ -598,7 +519,7 @@ describe("HTTP transport", () => {
 
   it("recreates a missing grant when a persisted client signs in again", async () => {
     const oauthTokensPath = join(tmpdir(), `mp-oauth-regrant-${randomBytes(6).toString("hex")}.json`);
-    saStorePaths.push(oauthTokensPath);
+    testStorePaths.push(oauthTokensPath);
     const { grants, path } = newGrantStoreWithPath();
     const port = await freePort();
     handle = await startHttpTransport({
@@ -678,7 +599,7 @@ describe("HTTP transport", () => {
 
     it("refreshes after a daemon restart", async () => {
       const oauthTokensPath = join(tmpdir(), `mp-oauth-refresh-${randomBytes(6).toString("hex")}.json`);
-      saStorePaths.push(oauthTokensPath);
+      testStorePaths.push(oauthTokensPath);
       const grants = newGrantStore();
       const firstPort = await freePort();
       // Like production, the public issuer stays fixed across restarts.
@@ -743,14 +664,9 @@ describe("HTTP transport", () => {
   it("preserves pending bearer behavior for the dispatcher to report approval status", async () => {
     const port = await freePort();
     const grants = newGrantStore();
-    const { serviceAccounts, path: servicePath } = newServiceAccountStoreWithPath();
     handle = await startHttpTransport({
-      server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, agentGrants: grants, serviceAccounts,
+      server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, agentGrants: grants,
     });
-    // A pending DCR grant is interactive, not credential-backed. Even a
-    // transiently unreadable service-account store must not turn it into a
-    // service grant or change the transport's pending behavior.
-    writeFileSync(servicePath, "{ malformed", "utf-8");
     const url = `http://127.0.0.1:${port}`;
     const pending = await issuePendingInteractiveToken(url);
     expect(grants.getAuthorizationSnapshot(pending.clientId)).toMatchObject({
@@ -834,81 +750,10 @@ describe("HTTP transport", () => {
       expect(body.issuer).toMatch(/^http:\/\/127\.0\.0\.1:/);
       expect(body.token_endpoint).toContain("/oauth/token");
       expect(body.code_challenge_methods_supported).toContain("S256");
-      // Both grant types are advertised, plus the client_secret auth methods
-      // the client_credentials flow needs.
       expect(body.grant_types_supported).toContain("authorization_code");
-      expect(body.grant_types_supported).toContain("client_credentials");
+      expect(body.grant_types_supported).not.toContain("client_credentials");
       expect(body.grant_types_supported).toContain("refresh_token");
-      expect(body.token_endpoint_auth_methods_supported).toContain("client_secret_basic");
-    });
-
-    describe("client_credentials grant (service accounts)", () => {
-      it("issues a token for a valid service account via HTTP Basic", async () => {
-        const port = await freePort();
-        const sa = newServiceAccountStore();
-        const { account, clientSecret } = sa.issue({ name: "cc-ok", preset: "read_only" });
-        handle = await startHttpTransport({ server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts: sa });
-        const { status, token } = await clientCredentialsToken(`http://127.0.0.1:${port}`, account.clientId, clientSecret);
-        expect(status).toBe(200);
-        expect(token).toBeTruthy();
-      });
-
-      it("issues a token when client_id/client_secret are in the form body", async () => {
-        const port = await freePort();
-        const sa = newServiceAccountStore();
-        const { account, clientSecret } = sa.issue({ name: "cc-body", preset: "read_only" });
-        handle = await startHttpTransport({ server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts: sa });
-        const res = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ grant_type: "client_credentials", client_id: account.clientId, client_secret: clientSecret }).toString(),
-        });
-        expect(res.status).toBe(200);
-        expect(((await res.json()) as { access_token?: string }).access_token).toBeTruthy();
-      });
-
-      it("rejects a wrong secret with 401 invalid_client", async () => {
-        const port = await freePort();
-        const sa = newServiceAccountStore();
-        const { account } = sa.issue({ name: "cc-bad", preset: "read_only" });
-        handle = await startHttpTransport({ server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts: sa });
-        const { status } = await clientCredentialsToken(`http://127.0.0.1:${port}`, account.clientId, "wrong-secret");
-        expect(status).toBe(401);
-      });
-
-      it("rejects an unknown client_id with 401 invalid_client", async () => {
-        const port = await freePort();
-        const sa = newServiceAccountStore();
-        handle = await startHttpTransport({ server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts: sa });
-        const { status } = await clientCredentialsToken(`http://127.0.0.1:${port}`, "pmc_does_not_exist", "whatever");
-        expect(status).toBe(401);
-      });
-
-      it("rejects client_credentials when no service accounts are wired", async () => {
-        const { url } = await startOauth();
-        const { status } = await clientCredentialsToken(url, "pmc_x", "y");
-        expect(status).toBe(401);
-      });
-
-      it("re-activates a revoked service-account grant on login (live re-auth, no restart)", async () => {
-        const port = await freePort();
-        const sa = newServiceAccountStore();
-        const grants = newGrantStore();
-        const { account, clientSecret } = sa.issue({ name: "reauth", preset: "supervised" });
-        // Simulate the account having been revoked while the daemon ran.
-        grants.ensureActiveServiceGrant({ clientId: account.clientId, clientName: account.clientName, preset: account.preset });
-        grants.revoke(account.clientId);
-        expect(grants.get(account.clientId)?.status).toBe("revoked");
-        handle = await startHttpTransport({ server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts: sa, agentGrants: grants });
-        const { status } = await clientCredentialsToken(`http://127.0.0.1:${port}`, account.clientId, clientSecret);
-        expect(status).toBe(200);
-        // A successful login re-activated the grant in the running store.
-        expect(grants.get(account.clientId)?.status).toBe("active");
-      // This is deliberately a full socket + crypto + durable-store round trip.
-      // Windows CI can spend several seconds in Defender-scanned fsync/rename
-      // calls under the full parallel suite, so keep the coverage and give this
-      // integration case a budget above Vitest's 5 s unit-test default.
-      }, 15_000);
+      expect(body.token_endpoint_auth_methods_supported).toEqual(["none"]);
     });
 
     describe("session ownership (XPORT-016)", () => {
@@ -919,13 +764,10 @@ describe("HTTP transport", () => {
       // peer's session down.
       async function twoAuthedClients() {
         const port = await freePort();
-        const sa = newServiceAccountStore();
-        const a = sa.issue({ name: "session-owner-a", preset: "read_only" });
-        const b = sa.issue({ name: "session-thief-b", preset: "read_only" });
-        handle = await startHttpTransport({ server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, serviceAccounts: sa });
+        handle = await startHttpTransport({ server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true });
         const url = `http://127.0.0.1:${port}`;
-        const tokenA = (await clientCredentialsToken(url, a.account.clientId, a.clientSecret)).token;
-        const tokenB = (await clientCredentialsToken(url, b.account.clientId, b.clientSecret)).token;
+        const tokenA = (await issuePendingInteractiveToken(url)).token;
+        const tokenB = (await issuePendingInteractiveToken(url)).token;
         const init = await mcpInitialize(url, tokenA);
         expect(init.status).toBe(200);
         const sid = init.headers.get("mcp-session-id") ?? "";
@@ -985,7 +827,7 @@ describe("HTTP transport", () => {
 
     it("accepts a registered client after a transport restart", async () => {
       const oauthTokensPath = join(tmpdir(), `mp-oauth-restart-${randomBytes(6).toString("hex")}.json`);
-      saStorePaths.push(oauthTokensPath);
+      testStorePaths.push(oauthTokensPath);
       const firstPort = await freePort();
       handle = await startHttpTransport({ server: buildServer(), port: firstPort, host: "127.0.0.1", oauthEnabled: true, oauthTokensPath });
       const client = await dcr(`http://127.0.0.1:${firstPort}`);
@@ -1294,20 +1136,17 @@ describe("HTTP transport", () => {
 
   it("rate-limits authed /mcp callers per token", async () => {
     const port = await freePort();
-    const sa = newServiceAccountStore();
-    const { account, clientSecret } = sa.issue({ name: "rl", preset: "full" });
     handle = await startHttpTransport({
       server: buildServer(),
       port,
       host: "127.0.0.1",
       oauthEnabled: true,
-      serviceAccounts: sa,
       rateLimitPerSecond: 1,
-      rateLimitBurst: 2,
+      rateLimitBurst: 4,
     });
     const url = `http://127.0.0.1:${port}`;
-    const { token } = await clientCredentialsToken(url, account.clientId, clientSecret);
-    // auth bucket is 3x the burst (see http.ts), so burst=2 ⇒ authed cap ≈ 6.
+    const { token } = await issuePendingInteractiveToken(url);
+    // auth bucket is 3x the burst (see http.ts), so burst=4 ⇒ authed cap ≈ 12.
     const responses = await Promise.all(
       Array.from({ length: 15 }, () =>
         fetch(`${url}/mcp`, {
@@ -1326,17 +1165,14 @@ describe("HTTP transport", () => {
 
   it("returns 500 when the transport handler throws", async () => {
     const port = await freePort();
-    const sa = newServiceAccountStore();
-    const { account, clientSecret } = sa.issue({ name: "err", preset: "full" });
     handle = await startHttpTransport({
       server: buildServer(),
       port,
       host: "127.0.0.1",
       oauthEnabled: true,
-      serviceAccounts: sa,
     });
     const url = `http://127.0.0.1:${port}`;
-    const { token } = await clientCredentialsToken(url, account.clientId, clientSecret);
+    const { token } = await issuePendingInteractiveToken(url);
     // A deliberately malformed JSON body — readJsonBody throws after auth, the
     // listener catches, writes 500.
     const res = await fetch(`${url}/mcp`, {
@@ -1349,17 +1185,14 @@ describe("HTTP transport", () => {
 
   it("rejects bodies that exceed the size cap", async () => {
     const port = await freePort();
-    const sa = newServiceAccountStore();
-    const { account, clientSecret } = sa.issue({ name: "big", preset: "full" });
     handle = await startHttpTransport({
       server: buildServer(),
       port,
       host: "127.0.0.1",
       oauthEnabled: true,
-      serviceAccounts: sa,
     });
     const url = `http://127.0.0.1:${port}`;
-    const { token } = await clientCredentialsToken(url, account.clientId, clientSecret);
+    const { token } = await issuePendingInteractiveToken(url);
     // Build a 2 MB JSON payload (default cap is 1 MB).
     const big = "x".repeat(2_100_000);
     const res = await fetch(`${url}/mcp`, {

@@ -1,8 +1,7 @@
 /**
  * Shared types for the agent-grant system.
  *
- * A mailpouch deployment typically serves more than one MCP client
- * (Claude Desktop, Claude Code, other hosts). Every client identifies
+ * A protonmail-mcp server may serve multiple clients. Each identifies
  * itself via an OAuth client_id issued by DCR. An AgentGrant records the
  * user's decision about that specific client: is it approved, what can
  * it do, when does the approval expire.
@@ -90,7 +89,7 @@ export interface AgentGrant {
    * Live connection info captured at the MCP `initialize` handshake (distinct
    * from the DCR-supplied `clientName`): the MCP client's self-reported name +
    * version, the transport it connected over, and when it last connected.
-   * Display-only context for the Agents tab — NOT identity (identity is the
+   * Display-only context for the operator — NOT identity (identity is the
    * server-issued `clientId`). Optional; populated on connect.
    */
   mcpClientName?: string;

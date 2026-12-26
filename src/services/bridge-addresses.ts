@@ -22,6 +22,7 @@
  * never opened: Bridge quits when an event-stream client disconnects.
  */
 
+import { option } from "../config/env.js";
 import { X509Certificate } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http2 from "node:http2";
@@ -55,9 +56,6 @@ export type SenderAddressLookup =
   | { available: true; addresses: string[]; splitMode: boolean }
   | { available: false; reason: string };
 
-/** Environment variable naming the config file; `off` disables discovery. */
-export const BRIDGE_GRPC_CONFIG_ENV = "MAILPOUCH_BRIDGE_GRPC_CONFIG";
-
 const CONFIG_FILE_NAME = "grpcServerConfig.json";
 const GET_USER_LIST_PATH = "/grpc.Bridge/GetUserList";
 const DEFAULT_TIMEOUT_MS = 3_000;
@@ -72,7 +70,7 @@ export function bridgeGrpcConfigPath(
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): string | undefined {
-  const explicit = env[BRIDGE_GRPC_CONFIG_ENV]?.trim();
+  const explicit = option("BRIDGE_GRPC_CONFIG", env)?.trim();
   if (explicit) return /^(off|none|false|0)$/i.test(explicit) ? undefined : explicit;
   let configDir: string | undefined;
   if (platform === "win32") configDir = env.APPDATA;

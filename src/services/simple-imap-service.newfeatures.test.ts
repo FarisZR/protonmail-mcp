@@ -72,7 +72,7 @@ describe("SimpleIMAPService.downloadAttachment", () => {
     expect(result).toBeNull();
   });
 
-  it("returns base64 content for a cached Buffer attachment", async () => {
+  it("returns raw content for a cached Buffer attachment", async () => {
     const svc = new SimpleIMAPService();
     vi.spyOn(svc as any, "validateEmailId").mockImplementation(() => {});
     const content = Buffer.from("hello world");
@@ -100,9 +100,8 @@ describe("SimpleIMAPService.downloadAttachment", () => {
     expect(result).not.toBeNull();
     expect(result!.filename).toBe("hello.txt");
     expect(result!.contentType).toBe("text/plain");
-    expect(result!.encoding).toBe("base64");
     // Decode and verify content
-    const decoded = Buffer.from(result!.content, "base64").toString("utf8");
+    const decoded = result!.content.toString("utf8");
     expect(decoded).toBe("hello world");
   });
 
@@ -143,10 +142,10 @@ describe("SimpleIMAPService.downloadAttachment", () => {
     const result = await svc.downloadAttachment("321", 0, "INBOX");
 
     expect(result?.filename).toBe("inbox.txt");
-    expect(Buffer.from(result!.content, "base64").toString("utf8")).toBe("inbox");
+    expect(result!.content.toString("utf8")).toBe("inbox");
   });
 
-  it("returns string content as-is (already base64)", async () => {
+  it("decodes cached base64 content", async () => {
     const svc = new SimpleIMAPService();
     vi.spyOn(svc as any, "validateEmailId").mockImplementation(() => {});
     const base64Content = Buffer.from("test data").toString("base64");
@@ -172,8 +171,7 @@ describe("SimpleIMAPService.downloadAttachment", () => {
     });
     const result = await svc.downloadAttachment("789", 0);
     expect(result).not.toBeNull();
-    expect(result!.content).toBe(base64Content);
-    expect(result!.encoding).toBe("base64");
+    expect(result!.content.toString("base64")).toBe(base64Content);
   });
 
   it("returns null when attachment has no content", async () => {
@@ -248,7 +246,7 @@ describe("SimpleIMAPService.downloadAttachment", () => {
     const result = await svc.downloadAttachment("888", 0);
     expect(result).not.toBeNull();
     expect(result!.filename).toBe("doc.pdf");
-    const decoded = Buffer.from(result!.content, "base64").toString("utf8");
+    const decoded = result!.content.toString("utf8");
     expect(decoded).toBe("PDF content");
   });
 
@@ -330,7 +328,7 @@ describe("SimpleIMAPService.downloadAttachment", () => {
     const result = await svc.downloadAttachment("444", 0);
     // Must return a.txt (by name), not b.txt (the drifted index-0).
     expect(result!.filename).toBe("a.txt");
-    expect(Buffer.from(result!.content, "base64").toString("utf8")).toBe("AAA");
+    expect(result!.content.toString("utf8")).toBe("AAA");
   });
 });
 

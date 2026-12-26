@@ -229,12 +229,12 @@ describe("SimpleIMAPService.connect() bridgeCertPath handling", () => {
     // the strict default (throw when no cert or cert load fails) is exercised.
     let prev: string | undefined;
     beforeEach(() => {
-      prev = process.env.MAILPOUCH_INSECURE_BRIDGE;
-      delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+      prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
+      delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
     });
     afterEach(() => {
-      if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev;
-      else delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+      if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev;
+      else delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
     });
 
     it("throws when localhost and no cert path is configured", async () => {

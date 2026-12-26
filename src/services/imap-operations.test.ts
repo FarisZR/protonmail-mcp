@@ -2,19 +2,15 @@
  * Tests for SimpleIMAPService email operation methods:
  *   - markEmailRead / starEmail
  *   - moveEmail / copyEmailToFolder
- *   - deleteFromFolder / deleteEmail
+ *   - deleteFromFolder
  *   - setFlag
- *   - bulkMoveEmails / bulkDeleteEmails
+ *   - bulkMoveEmails
  *   - clearCache
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { SimpleIMAPService, chunkUidsForWire, IMAPNotConnectedError, normalizeAddressList, expandImapSequence } from "./simple-imap-service.js";
 import type { EmailFolder, EmailMessage } from "../types/index.js";
-import {
-  E2E_MAILBOX_IDENTITY_ARG,
-  withE2EMailboxIdentity,
-} from "../config/e2e-mailbox-identity.js";
 
 // TEST-006: this suite previously imported `beforeEach` but never used it, so
 // spies/module state leaked across tests. Restore all mocks between tests.
@@ -119,7 +115,7 @@ function defaultMid(folder: string, uid: string | number): string {
 }
 
 /** Stored on the returned client object so test helpers can mutate it. */
-const STATE_KEY = "__mailpouchMockState";
+const STATE_KEY = "__protonmailMcpMockState";
 
 function clientState(client: Record<string, unknown>): MockClientState {
   return client[STATE_KEY] as MockClientState;
@@ -661,61 +657,6 @@ describe("SimpleIMAPService.deleteFromFolder", () => {
   });
 });
 
-// ─── deleteEmail ──────────────────────────────────────────────────────────────
-
-describe("SimpleIMAPService.deleteEmail", () => {
-  it("throws actionable guidance when not connected", async () => {
-    const svc = new SimpleIMAPService();
-    vi.spyOn(svc as any, "validateEmailId").mockImplementation(() => {});
-    await expect(svc.deleteEmail("1")).rejects.toThrow(/IMAP connection is unavailable.*Proton Bridge/is);
-  });
-
-  it("deletes email by MOVING it to Trash (never EXPUNGE) and returns true", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    seedUids(client, "INBOX", [60]);
-    vi.spyOn(svc, "getEmailById").mockResolvedValue(makeEmail("60"));
-
-    const result = await svc.deleteEmail("60");
-
-    expect(result).toBe(true);
-    expect(client.messageMove).toHaveBeenCalledWith("60", "Trash", { uid: true });
-    expect(client.messageDelete).not.toHaveBeenCalled();
-  });
-
-  it("is a no-op success when the email is already in Trash (never permanently deletes)", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-
-    const result = await svc.deleteEmail("62", "Trash");
-
-    expect(result).toBe(true);
-    expect(client.messageMove).not.toHaveBeenCalled();
-    expect(client.messageDelete).not.toHaveBeenCalled();
-  });
-
-  it("evicts email from cache after deletion", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    seedUids(client, "INBOX", [61]);
-    const email = makeEmail("61");
-    (svc as any).setCacheEntry("61", email);
-    vi.spyOn(svc, "getEmailById").mockResolvedValue(email);
-
-    await svc.deleteEmail("61");
-
-    expect((svc as any).emailCache.has("INBOX:61")).toBe(false);
-  });
-
-  it("throws when email not found", async () => {
-    const svc = new SimpleIMAPService();
-    connectSvc(svc);
-    vi.spyOn(svc, "getEmailById").mockResolvedValue(null);
-
-    await expect(svc.deleteEmail("777")).rejects.toThrow("not found");
-  });
-});
-
 // ─── setFlag ──────────────────────────────────────────────────────────────────
 
 describe("SimpleIMAPService.setFlag", () => {
@@ -975,81 +916,6 @@ describe("SimpleIMAPService.bulkMoveEmails", () => {
 
     expect(results.success).toBe(1);
     // No crash — evictCacheEntry is a no-op when key is absent
-  });
-});
-
-// ─── bulkDeleteEmails ─────────────────────────────────────────────────────────
-
-describe("SimpleIMAPService.bulkDeleteEmails", () => {
-  it("throws when not connected", async () => {
-    const svc = new SimpleIMAPService();
-    await expect(svc.bulkDeleteEmails(["1"])).rejects.toThrow("not connected");
-  });
-
-  it("batch-deletes emails by MOVING them to Trash (never EXPUNGE)", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    seedUids(client, "INBOX", [90, 91]);
-    (svc as any).setCacheEntry("90", makeEmail("90", "INBOX"));
-    (svc as any).setCacheEntry("91", makeEmail("91", "INBOX"));
-
-    const results = await svc.bulkDeleteEmails(["90", "91"]);
-
-    expect(results.success).toBe(2);
-    expect(results.failed).toBe(0);
-    // Delete = move to Trash, in a single batched messageMove. Never messageDelete.
-    expect(client.messageMove).toHaveBeenCalledWith("90,91", "Trash", { uid: true });
-    expect(client.messageDelete).not.toHaveBeenCalled();
-    // Cache entries should be evicted (compound key)
-    expect((svc as any).emailCache.has("INBOX:90")).toBe(false);
-    expect((svc as any).emailCache.has("INBOX:91")).toBe(false);
-  });
-
-  it("is a no-op success for emails already in Trash (never permanently deletes)", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-
-    const results = await svc.bulkDeleteEmails(["92", "93"], "Trash");
-
-    expect(results.success).toBe(2);
-    expect(results.failed).toBe(0);
-    expect(client.messageMove).not.toHaveBeenCalled();
-    expect(client.messageDelete).not.toHaveBeenCalled();
-  });
-
-  it("counts invalid email IDs as failed immediately", async () => {
-    const svc = new SimpleIMAPService();
-    connectSvc(svc);
-
-    const results = await svc.bulkDeleteEmails(["not-a-uid"]);
-
-    expect(results.failed).toBe(1);
-    expect(results.success).toBe(0);
-  });
-
-  it("handles String() fallback when validateEmailId throws non-Error (line 1640 branch 1)", async () => {
-    const svc = new SimpleIMAPService();
-    connectSvc(svc);
-    vi.spyOn(svc as any, "validateEmailId").mockImplementation(() => { throw { code: 99 }; }); // non-Error
-
-    const results = await svc.bulkDeleteEmails(["99"]);
-
-    expect(results.failed).toBe(1);
-    expect(results.errors[0]).toContain("[object Object]"); // String({code:99})
-  });
-
-  it("discovers folder via getEmailById when email not in cache (then moves to Trash)", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    seedUids(client, "INBOX", [95]);
-    // Email "95" is NOT in cache — getEmailById is called to discover its folder
-    vi.spyOn(svc, "getEmailById").mockResolvedValue(makeEmail("95", "INBOX"));
-
-    const results = await svc.bulkDeleteEmails(["95"]);
-
-    expect(results.success).toBe(1);
-    expect(client.getMailboxLock).toHaveBeenCalledWith("INBOX");
-    expect(client.messageMove).toHaveBeenCalledWith("95", "Trash", { uid: true });
   });
 });
 
@@ -2149,13 +2015,13 @@ describe("sourceFolder param: source-folder-specific UID resolution", () => {
     expect(client.messageFlagsAdd).toHaveBeenCalledWith("7", ["\\Flagged"], { uid: true });
   });
 
-  it("bulkDeleteEmails(sourceFolder=Folders/X) locks Folders/X without scanning", async () => {
+  it("bulkMoveEmails(sourceFolder=Folders/X) locks Folders/X without scanning", async () => {
     const svc = new SimpleIMAPService();
     const client = connectSvc(svc);
     seedUids(client, "Folders/BulkTestMove", [3, 4]);
     const gebSpy = vi.spyOn(svc, "getEmailById");
 
-    const results = await svc.bulkDeleteEmails(["3", "4"], "Folders/BulkTestMove");
+    const results = await svc.bulkMoveEmails(["3", "4"], "Trash", "Folders/BulkTestMove");
 
     expect(results.success).toBe(2);
     expect(client.getMailboxLock).toHaveBeenCalledWith("Folders/BulkTestMove");
@@ -2444,8 +2310,8 @@ describe("v3.0.45 chunkUidsForWire (IMAP-002)", () => {
 describe("v3.0.45 runIdleLoop refuses TLS downgrade (IMAP-001)", () => {
   it("refuses to start IDLE when bridgeCertPath is unset and allowInsecureBridge is not set", async () => {
     const svc = new SimpleIMAPService();
-    const prev = process.env.MAILPOUCH_INSECURE_BRIDGE;
-    delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+    const prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
+    delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
 
     (svc as any).connectionConfig = {
       host: 'localhost',
@@ -2462,13 +2328,13 @@ describe("v3.0.45 runIdleLoop refuses TLS downgrade (IMAP-001)", () => {
     // idleClient should never have been instantiated
     expect((svc as any).idleClient).toBeFalsy();
 
-    if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev;
+    if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev;
   });
 
   it("refuses to start IDLE when cert load throws and allowInsecureBridge is not set", async () => {
     const svc = new SimpleIMAPService();
-    const prev = process.env.MAILPOUCH_INSECURE_BRIDGE;
-    delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+    const prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
+    delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
 
     (svc as any).connectionConfig = {
       host: '127.0.0.1',
@@ -2483,12 +2349,12 @@ describe("v3.0.45 runIdleLoop refuses TLS downgrade (IMAP-001)", () => {
     expect((svc as any).idleActive).toBe(false);
     expect((svc as any).idleClient).toBeFalsy();
 
-    if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev;
+    if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev;
   });
 });
 
 describe("v3.0.45 bulk methods chunk wire calls (IMAP-002)", () => {
-  it("bulkDeleteEmails splits 2000 UIDs across multiple messageMove calls (delete = move to Trash)", async () => {
+  it("bulkMoveEmails splits 2000 UIDs across multiple messageMove calls (delete = move to Trash)", async () => {
     const svc = new SimpleIMAPService();
     const client = connectSvc(svc);
     const uids = Array.from({ length: 2000 }, (_, i) => String(1_000_000 + i));
@@ -2496,7 +2362,7 @@ describe("v3.0.45 bulk methods chunk wire calls (IMAP-002)", () => {
     // reports them as present (mirrors the old permissive-default behaviour
     // but only for this folder).
     seedUids(client, "INBOX", uids);
-    await svc.bulkDeleteEmails(uids, "INBOX");
+    await svc.bulkMoveEmails(uids, "Trash", "INBOX");
 
     // Delete now moves to Trash; the UID-set still chunks under the wire cap.
     const calls = (client.messageMove as ReturnType<typeof vi.fn>).mock.calls;
@@ -2514,7 +2380,7 @@ describe("v3.0.45 bulk methods chunk wire calls (IMAP-002)", () => {
     // in a single chunked call. We force that chunked call to fail and assert
     // the fallback runs per-UID for every UID in the failing chunk (5 calls)
     // plus the original chunked call = 6 total. Multi-chunk splitting itself
-    // is covered by the 2000-UID `bulkDeleteEmails` test above and by the
+    // is covered by the 2000-UID `bulkMoveEmails` test above and by the
     // `chunkUidsForWire` boundary tests.
     const uids = ["1", "2", "3", "4", "5"];
     const client = connectSvc(svc);
@@ -2664,25 +2530,11 @@ describe("SimpleIMAPService protected folders (IMAP-014)", () => {
     return svc;
   }
 
-  it("rejects deletion of INBOX with trailing whitespace", async () => {
-    const svc = svcWithFolders([{ path: "INBOX", specialUse: "\\Inbox" }]);
-    await expect(svc.deleteFolder("INBOX  ")).rejects.toThrow(/protected/);
-  });
-
-  it("rejects deletion of a localised special-use mailbox", async () => {
-    const svc = svcWithFolders([{ path: "Papelera", specialUse: "\\Trash" }]);
-    await expect(svc.deleteFolder("Papelera")).rejects.toThrow(/protected/);
-  });
-
   it("rejects renaming a localised special-use mailbox", async () => {
     const svc = svcWithFolders([{ path: "Papelera", specialUse: "\\Trash" }]);
     await expect(svc.renameFolder("Papelera", "Garbage")).rejects.toThrow(/protected/);
   });
 
-  it("allows deletion of an ordinary user folder", async () => {
-    const svc = svcWithFolders([{ path: "Projects" }]);
-    await expect(svc.deleteFolder("Projects")).resolves.toBe(true);
-  });
 });
 
 // IMAP-011: expandImapSequence must reject NaN/`*`/inverted ranges and cap the
@@ -2797,7 +2649,7 @@ describe("SimpleIMAPService.downloadAttachment size guard (PARSE-014)", () => {
 
     const result = await svc.downloadAttachment("2", 0);
     expect(result?.filename).toBe("ok.pdf");
-    expect(result?.content).toBe(Buffer.from("hello").toString("base64"));
+    expect(result?.content).toEqual(Buffer.from("hello"));
   });
 });
 
@@ -3025,302 +2877,5 @@ describe("SimpleIMAPService folder-count cache invalidation (#2)", () => {
     await svc.bulkStar(["1", "2"], true, "INBOX");
     await svc.getFolders();
     expect(status.mock.calls.length).toBeGreaterThan(afterFirst);
-  });
-});
-
-// ─── empty_trash: gated permanent purge, Trash-only ───────────────────────────
-
-describe("SimpleIMAPService.emptyTrash (Phase 3 — gated permanent delete)", () => {
-  function trashClient(uids: number[], over: Record<string, unknown> = {}) {
-    let locked: string | null = null;
-    return {
-      get mailbox() { return { exists: uids.length }; },
-      getMailboxLock: vi.fn().mockImplementation(async (f: string) => {
-        locked = f;
-        return { release: () => { locked = null; } };
-      }),
-      search: vi.fn().mockResolvedValue(uids),
-      messageFlagsAdd: vi.fn().mockResolvedValue(true),
-      messageDelete: vi.fn().mockResolvedValue(undefined),
-      get _locked() { return locked; },
-      ...over,
-    };
-  }
-
-  it("rejects instead of reporting deletions when the server refuses the EXPUNGE", async () => {
-    const svc = new SimpleIMAPService();
-    vi.spyOn(svc as any, "resolveTrashPath").mockResolvedValue("Trash");
-    vi.spyOn(svc as any, "checkAndUpdateUidValidity").mockImplementation(() => {});
-    (svc as any).isConnected = true;
-    (svc as any).client = trashClient([11, 12], { messageDelete: vi.fn().mockResolvedValue(false) });
-
-    await expect(svc.emptyTrash()).rejects.toThrow(/EXPUNGE was rejected/);
-  });
-
-  it("EXPUNGEs every message in the resolved Trash mailbox and only Trash", async () => {
-    const svc = new SimpleIMAPService();
-    vi.spyOn(svc as any, "resolveTrashPath").mockResolvedValue("Papelera"); // localised Trash
-    vi.spyOn(svc as any, "checkAndUpdateUidValidity").mockImplementation(() => {});
-    const client = trashClient([11, 12, 13]);
-    (svc as any).isConnected = true;
-    (svc as any).client = client;
-
-    const result = await svc.emptyTrash();
-
-    expect(result.deleted).toBe(3);
-    // Locked the resolved (localised) Trash, not a literal "Trash"/INBOX.
-    expect(client.getMailboxLock).toHaveBeenCalledWith("Papelera");
-    expect(client.getMailboxLock).not.toHaveBeenCalledWith("INBOX");
-    expect(client.messageDelete).toHaveBeenCalledWith("11,12,13", { uid: true });
-  });
-
-  it("short-circuits an already-empty Trash without FETCH/SEARCH (empty-mailbox quirk)", async () => {
-    const svc = new SimpleIMAPService();
-    vi.spyOn(svc as any, "resolveTrashPath").mockResolvedValue("Trash");
-    vi.spyOn(svc as any, "checkAndUpdateUidValidity").mockImplementation(() => {});
-    const client = trashClient([]);
-    (svc as any).isConnected = true;
-    (svc as any).client = client;
-
-    const result = await svc.emptyTrash();
-
-    expect(result.deleted).toBe(0);
-    expect(client.search).not.toHaveBeenCalled();
-    expect(client.messageDelete).not.toHaveBeenCalled();
-  });
-
-  it("throws when not connected (never silently no-ops a destructive op)", async () => {
-    const svc = new SimpleIMAPService();
-    (svc as any).isConnected = false;
-    (svc as any).client = null;
-    await expect(svc.emptyTrash()).rejects.toThrow(/not connected/i);
-  });
-});
-
-// ─── Live Bridge E2E child-side UIDVALIDITY fence ───────────────────────────
-
-describe("SimpleIMAPService live Bridge E2E mailbox identity fence", () => {
-  const token = "mpE2E-00000000-0000-4000-8000-000000000002";
-  const source = `Folders/${token}-source`;
-  const target = `Folders/${token}-target`;
-
-  function enableLiveFence(): void {
-    vi.stubEnv("MAILPOUCH_E2E_CONFIG_ONLY_CREDENTIALS", "1");
-    vi.stubEnv("MAILPOUCH_E2E_RUN_TOKEN", token);
-  }
-
-  function proof(uidValidity: string, uids: string[]): Record<string, unknown> {
-    return {
-      [E2E_MAILBOX_IDENTITY_ARG]: { token, folder: source, uidValidity, uids },
-    };
-  }
-
-  function bindSelectedIdentity(
-    client: Record<string, unknown>,
-    initialUidValidity: bigint,
-  ): (next: bigint) => void {
-    let uidValidity = initialUidValidity;
-    const originalLock = client.getMailboxLock as (folder: string) => Promise<{ release(): void }>;
-    client.getMailboxLock = vi.fn(async (folder: string) => {
-      const lock = await originalLock(folder);
-      client.mailbox = { path: folder, uidValidity };
-      return {
-        release: () => {
-          lock.release();
-          client.mailbox = false;
-        },
-      };
-    });
-    return (next: bigint) => {
-      uidValidity = next;
-      if (client.mailbox && typeof client.mailbox === "object") {
-        (client.mailbox as { uidValidity: bigint }).uidValidity = next;
-      }
-    };
-  }
-
-  async function runLive<T>(
-    args: Record<string, unknown>,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    enableLiveFence();
-    return await withE2EMailboxIdentity(args, operation);
-  }
-
-  it("permits a wire mutation only when the child selects the proven mailbox identity", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    bindSelectedIdentity(client, 17n);
-    seedUids(client, source, [42]);
-
-    await expect(runLive(proof("17", ["42"]), () => svc.moveEmail("42", target, source)))
-      .resolves.toBe(true);
-    expect(client.messageMove).toHaveBeenCalledWith("42", target, { uid: true });
-  });
-
-  it.each([
-    ["move", "messageMove", (svc: SimpleIMAPService) => svc.moveEmail("42", target, source)],
-    ["delete", "messageDelete", (svc: SimpleIMAPService) => svc.deleteFromFolder("42", source)],
-  ])("refuses %s before any destructive wire command when UIDPLUS is absent", async (_name, wire, operation) => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc, { capabilities: new Map() });
-    bindSelectedIdentity(client, 17n);
-    seedUids(client, source, [42]);
-
-    await expect(runLive(proof("17", ["42"]), () => operation(svc)))
-      .rejects.toThrow(/UIDPLUS/i);
-    expect(client[wire] as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["move", (svc: SimpleIMAPService) => svc.moveEmail("42", target, source)],
-    ["bulk move", (svc: SimpleIMAPService) => svc.bulkMoveEmails(["42"], target, source)],
-    ["delete to Trash", (svc: SimpleIMAPService) => svc.deleteEmail("42", source)],
-  ])("refuses %s when MOVE is not advertised (imapflow would COPY + unconditional EXPUNGE)", async (_name, operation) => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc, { capabilities: new Map([["UIDPLUS", true]]) });
-    seedUids(client, source, [42]);
-    vi.spyOn(svc as any, "resolveTrashPath").mockResolvedValue("Trash");
-
-    const outcome = await operation(svc).then((r) => r, (e: Error) => e);
-    if (!(outcome instanceof Error)) expect(outcome).toMatchObject({ success: 0 });
-    expect(client.messageMove).not.toHaveBeenCalled();
-    expect(client.messageDelete).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["bulk move", "messageMove", (svc: SimpleIMAPService) => svc.bulkMoveEmails(["42"], target, source)],
-    ["bulk delete", "messageDelete", (svc: SimpleIMAPService) => svc.bulkDeleteFromFolder(["42"], source)],
-  ])("refuses %s without UIDPLUS and never enters a fallback wire path", async (_name, wire, operation) => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc, { capabilities: new Map() });
-    bindSelectedIdentity(client, 17n);
-    seedUids(client, source, [42]);
-
-    await expect(runLive(proof("17", ["42"]), () => operation(svc)))
-      .rejects.toThrow(/UIDPLUS/i);
-    expect(client[wire] as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["flags", "messageFlagsAdd", (svc: SimpleIMAPService) => svc.markEmailRead("42", true, source)],
-    ["move", "messageMove", (svc: SimpleIMAPService) => svc.moveEmail("42", target, source)],
-    ["copy", "messageCopy", (svc: SimpleIMAPService) => svc.copyEmailToFolder("42", target, source)],
-    ["delete", "messageDelete", (svc: SimpleIMAPService) => svc.deleteFromFolder("42", source)],
-  ])("refuses %s before its wire command when UIDVALIDITY changed", async (_name, wire, operation) => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    bindSelectedIdentity(client, 18n);
-    seedUids(client, source, [42]);
-
-    await expect(runLive(proof("17", ["42"]), () => operation(svc)))
-      .rejects.toThrow(/mailbox identity changed/i);
-    expect(client[wire] as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
-  });
-
-  it("rechecks after UID preflight and refuses a last-moment identity change", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    const setIdentity = bindSelectedIdentity(client, 17n);
-    seedUids(client, source, [42]);
-    const originalFetch = client.fetch as (...args: unknown[]) => AsyncIterable<Record<string, unknown>>;
-    let fetchCall = 0;
-    client.fetch = vi.fn((...args: unknown[]) => {
-      const call = ++fetchCall;
-      const iterable = originalFetch(...args);
-      return (async function* () {
-        for await (const item of iterable) yield item;
-        if (call === 2) setIdentity(18n);
-      })();
-    });
-
-    await expect(runLive(proof("17", ["42"]), () => svc.moveEmail("42", target, source)))
-      .rejects.toThrow(/mailbox identity changed/i);
-    expect(client.messageMove).not.toHaveBeenCalled();
-  });
-
-  it("rechecks before every bulk fallback and never retries after identity drift", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    const setIdentity = bindSelectedIdentity(client, 17n);
-    seedUids(client, source, [42, 43]);
-    client.messageMove = vi.fn(async () => {
-      setIdentity(18n);
-      throw new Error("simulated batch failure after mailbox recreation");
-    });
-
-    const result = await runLive(
-      proof("17", ["42", "43"]),
-      () => svc.bulkMoveEmails(["42", "43"], target, source),
-    );
-
-    expect(result).toMatchObject({ success: 0, failed: 2 });
-    expect(client.messageMove).toHaveBeenCalledTimes(1);
-    expect(result.errors.every((message) => /mailbox identity changed/i.test(message))).toBe(true);
-  });
-
-  it("stops bulk flag fallback retries when the mailbox identity drifts after the failed batch", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    const setIdentity = bindSelectedIdentity(client, 17n);
-    seedUids(client, source, [42, 43]);
-    client.messageFlagsAdd = vi.fn(async () => {
-      setIdentity(18n);
-      throw new Error("simulated batch failure after mailbox recreation");
-    });
-
-    const result = await runLive(
-      proof("17", ["42", "43"]),
-      () => svc.bulkMarkRead(["42", "43"], true, source),
-    );
-
-    expect(result).toMatchObject({ success: 0, failed: 2 });
-    expect(client.messageFlagsAdd).toHaveBeenCalledTimes(1);
-    expect(result.errors.every((message) => /mailbox identity changed/i.test(message))).toBe(true);
-  });
-
-  it("stops bulk copy fallback retries when the mailbox identity drifts after the failed batch", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    const setIdentity = bindSelectedIdentity(client, 17n);
-    seedUids(client, source, [42, 43]);
-    client.messageCopy = vi.fn(async () => {
-      setIdentity(18n);
-      throw new Error("simulated batch failure after mailbox recreation");
-    });
-
-    const result = await runLive(
-      proof("17", ["42", "43"]),
-      () => svc.bulkCopyToFolder(["42", "43"], target, source),
-    );
-
-    expect(result).toMatchObject({ success: 0, failed: 2 });
-    expect(client.messageCopy).toHaveBeenCalledTimes(1);
-    expect(result.errors.every((message) => /mailbox identity changed/i.test(message))).toBe(true);
-  });
-
-  it("suppresses the trailing bulk-delete EXPUNGE when UIDVALIDITY drifts between fallback retries", async () => {
-    const svc = new SimpleIMAPService();
-    const client = connectSvc(svc);
-    const setIdentity = bindSelectedIdentity(client, 17n);
-    seedUids(client, source, [42, 43]);
-    const originalFlagsAdd = client.messageFlagsAdd as (...args: unknown[]) => Promise<unknown>;
-    client.messageDelete = vi.fn().mockRejectedValue(new Error("simulated batch delete failure"));
-    client.messageFlagsAdd = vi.fn(async (...args: unknown[]) => {
-      await originalFlagsAdd(...args);
-      // Drift on the per-UID fallback STORE, not the fast-path chunk STORE.
-      if (!String(args[0]).includes(",")) setIdentity(18n);
-    });
-
-    await expect(runLive(
-      proof("17", ["42", "43"]),
-      () => svc.bulkDeleteFromFolder(["42", "43"], source),
-    )).rejects.toThrow(/mailbox identity changed/i);
-
-    // One failed fast-path DELETE only. The final UID EXPUNGE is never sent
-    // after the first fallback STORE observes a different mailbox identity.
-    expect(client.messageDelete).toHaveBeenCalledTimes(1);
-    // Fast-path chunk STORE \Deleted + the single drifting fallback STORE.
-    expect(client.messageFlagsAdd).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,3 +1,4 @@
+import { option } from "../config/env.js";
 import { randomUUID } from "node:crypto";
 import type { OutgoingLabeler } from "./outgoing-labels.js";
 /**
@@ -104,23 +105,9 @@ export class SMTPService {
   private config: ProtonMailConfig;
   /** True when TLS certificate validation is disabled (no Bridge cert configured). */
   insecureTls = false;
-  /**
-   * Actionable initialization error, or null on successful init. Populated
-   * when the configured Bridge cert path cannot be loaded AND the user has
-   * not opted into insecure mode. Construction itself NEVER throws — a
-   * synchronous throw here would kill the MCP server at module load (stdio
-   * servers have no chance to report structured errors to the client
-   * before the transport comes up), so we defer the failure to the first
-   * sendEmail() / verifyConnection() call where the error can propagate
-   * back through the MCP response. reinitialize() clears this.
-   */
+  /** Defer certificate configuration errors to verifyConnection or sendEmail. */
   initError: string | null = null;
-  /**
-   * Tracks consecutive abuse-signal failures (SMTP 421/450/454 etc.) and
-   * holds back sends during the exponential-backoff window. Surfaced via
-   * getBackoffState() so get_connection_status can report throttling to
-   * the agent rather than letting it keep hammering.
-   */
+  /** Delay retries after SMTP throttling responses. */
   readonly backoff = new BackoffTracker();
 
   /** Initialize this account's SMTP transport and optional outgoing-label lifecycle. */
@@ -318,14 +305,10 @@ export class SMTPService {
       this.config.smtp.host === "127.0.0.1" ||
       this.config.smtp.host === "::1";
 
-    // Prefer SMTP token over password for direct (non-Bridge) connections
-    const authPassword = !isLocalhost && this.config.smtp.smtpToken
-      ? this.config.smtp.smtpToken
-      : this.config.smtp.password;
 
     const allowInsecure =
       this.config.smtp.allowInsecureBridge === true ||
-      process.env.MAILPOUCH_INSECURE_BRIDGE === "1";
+      option("INSECURE_BRIDGE") === "1";
 
     // TLS config via the SHARED bridge-tls decision (same as the IMAP path) so the
     // pinned-cert / insecure-fallback contract can't diverge between transports.
@@ -356,21 +339,6 @@ export class SMTPService {
       }
     }
 
-    // requireTLS forces nodemailer to issue STARTTLS and reject the
-    // connection if the server doesn't advertise it. For real Bridge this
-    // is always correct (Bridge advertises STARTTLS on its localhost
-    // socket). The Greenmail E2E harness's embedded SMTP server does NOT
-    // advertise STARTTLS, so the no-STARTTLS path is gated on a dedicated,
-    // test-only signal — `MAILPOUCH_SMTP_ALLOW_PLAINTEXT=1` — NOT on
-    // `allowInsecureBridge`. Critical distinction (Copilot review on #146):
-    // `allowInsecureBridge` is a *production* opt-in that disables cert
-    // PINNING for localhost while STILL requiring STARTTLS encryption.
-    // Overloading it to also drop requireTLS would silently downgrade a
-    // real insecure-cert deployment to plaintext send. Keeping the two
-    // concerns on separate switches means production insecure-cert mode
-    // keeps its encrypted-transport guarantee; only the explicit
-    // E2E-plaintext env (which no real deployment sets) relaxes STARTTLS.
-    const allowPlaintextSmtp = process.env.MAILPOUCH_SMTP_ALLOW_PLAINTEXT === "1";
     const generation = this.transportGeneration;
     this.transporter = nodemailer.createTransport({
       pool: true,
@@ -391,9 +359,10 @@ export class SMTPService {
       secure: this.config.smtp.secure,
       auth: {
         user: this.config.smtp.username,
-        pass: authPassword,
+        pass: this.config.smtp.password,
       },
-      requireTLS: isLocalhost && !allowPlaintextSmtp,
+      // The Bridge hostname in Docker is not loopback. Require STARTTLS there too.
+      requireTLS: !this.config.smtp.secure && !(process.env.NODE_ENV === "test" && option("SMTP_ALLOW_PLAINTEXT") === "1"),
       tls: tlsOptions,
     });
 
@@ -551,11 +520,11 @@ export class SMTPService {
       // (e.g. "chuck@protonmail.com"), so `from: username` is a valid address.
       // The Greenmail E2E harness, by contrast, provisions users with bare
       // logins ("alice"), so nodemailer would build `MAIL FROM:<>` and the
-      // server rejects "503 MAIL must come before RCPT". When MAILPOUCH_SMTP_FROM
+      // server rejects "503 MAIL must come before RCPT". When PROTONMAIL_MCP_SMTP_FROM
       // is set (only in the Greenmail E2E harness) it overrides the From
       // header AND the envelope sender. Production is unaffected — operators
       // never set this env var.
-      const fromOverride = process.env.MAILPOUCH_SMTP_FROM?.trim();
+      const fromOverride = option("SMTP_FROM")?.trim();
       const fromAddress = fromOverride && isValidEmail(fromOverride)
         ? fromOverride
         : this.config.smtp.username;
@@ -641,14 +610,15 @@ export class SMTPService {
       if (!transporter) throw new Error("SMTP transporter not initialized");
       // Persist the exact ID before SMTP, including ambiguous deliveries. Queue
       // persistence or missing-label failures must stop delivery at this point.
-      if (this.outgoingLabels && options.accessLabel) {
-        const domain = /@([a-zA-Z0-9.-]+)$/.exec(String(mailOptions.from))?.[1] ?? "mailpouch.local";
+      if (this.outgoingLabels) {
+        const domain = /@([a-zA-Z0-9.-]+)$/.exec(String(mailOptions.from))?.[1] ?? "protonmail-mcp.local";
         const candidateId = `<${randomUUID()}@${domain}>`;
         try {
-          if (await this.outgoingLabels.prepare(candidateId, options.accessLabel)) {
-            queuedMessageId = candidateId;
-            mailOptions.messageId = candidateId;
+          if (!options.accessLabel || !await this.outgoingLabels.prepare(candidateId, options.accessLabel)) {
+            throw new Error("Missing or stale access label");
           }
+          queuedMessageId = candidateId;
+          mailOptions.messageId = candidateId;
         }
         catch (error) {
           if (error instanceof MailboxMutationDeadlineError) throw error;
@@ -723,8 +693,8 @@ export class SMTPService {
       // rather than relaying an opaque "Invalid login: 454 …" to the agent.
       const cls = classifyError(error);
       const actionable = cls.category === "auth"
-        ? `mailpouch can't sign in to send mail — ${cls.message} ` +
-          `Update the Bridge password in the mailpouch Settings UI → Connection, then restart mailpouch.`
+        ? `protonmail-mcp can't sign in to send mail — ${cls.message} ` +
+          `Run setup-bridge again with the current Bridge password and restart protonmail-mcp.`
         : error instanceof Error ? error.message : "Unknown error";
       return {
         success: false,
@@ -732,40 +702,6 @@ export class SMTPService {
       };
     }
     }); // end tracer.span('smtp.sendEmail')
-  }
-
-  /**
-   * Send a diagnostic test email to verify end-to-end SMTP delivery.
-   * @param to Recipient email address (must be a valid RFC 5321 address)
-   * @param customMessage Optional HTML body to use instead of the default test message
-   * @returns Object with success flag, SMTP messageId on success, or error string on failure
-   */
-  async sendTestEmail(
-    to: string,
-    customMessage?: string,
-    accessLabel?: string,
-  ): Promise<{ success: boolean; messageId?: string; error?: string }> {
-    logger.debug("Sending test email", "SMTPService", { to });
-
-    const subject = "Test Email from mailpouch";
-    const body =
-      customMessage ||
-      `
-      <h2>Test Email Successful</h2>
-      <p>This is a test email from the mailpouch server.</p>
-      <p><strong>Timestamp:</strong> ${new Date().toISOString()}</p>
-      <p><strong>From:</strong> ${escapeHtml(this.config.smtp.username)}</p>
-      <p>If you received this email, your SMTP configuration is working correctly.</p>
-      <hr>
-    `;
-
-    return this.sendEmail({
-      to,
-      subject,
-      body,
-      isHtml: true,
-      ...(accessLabel ? { accessLabel } : {}),
-    });
   }
 
   /** Close and release the SMTP transporter connection pool. */
@@ -810,7 +746,6 @@ export class SMTPService {
     const retired = this.hardRetireTransport("credential wipe");
     if (this.config?.smtp) {
       if (this.config.smtp.password) this.config.smtp.password = "";
-      if (this.config.smtp.smtpToken) this.config.smtp.smtpToken = "";
       if (this.config.smtp.username) this.config.smtp.username = "";
     }
     logger.info("SMTP credentials wiped from memory", "SMTPService");

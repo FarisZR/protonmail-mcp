@@ -1,37 +1,7 @@
-/**
- * Outbound webhook deliverer.
- *
- * Fires on grant-state transitions (pending, approved, denied, revoked,
- * expired) to user-configured HTTP endpoints. Three delivery "formats":
- *
- *   "cloudevents" (default)  — CloudEvents 1.0 JSON envelope. The most
- *                              interoperable choice; consumed by Knative,
- *                              Azure Event Grid, and most event routers.
- *   "slack"                  — Slack incoming-webhook shape ({ text,
- *                              blocks? }). Auto-selected when the URL
- *                              matches hooks.slack.com.
- *   "discord"                — Discord webhook shape ({ content,
- *                              embeds? }). Auto-selected for
- *                              discord.com/api/webhooks URLs.
- *   "raw"                    — Send the raw grant JSON.
- *
- * Signing: every delivery carries an `X-Mailpouch-Signature-256` header
- * whose value is `sha256=<hex>` of HMAC(body, secret) — matches the
- * GitHub webhook convention. No signing happens when the endpoint has
- * no secret configured.
- *
- * Retries: exponential backoff (1 / 2 / 4 / 8 / 16 / 32 / 64 / 128 s)
- * with ±20 % jitter, max 8 attempts. After the final failure we log
- * at warn and drop — no DLQ yet.
- */
-
-import { createHmac, randomBytes } from "crypto";
 import { lookup as dnsLookup } from "dns/promises";
 import { request as httpRequest, type ClientRequest, type RequestOptions } from "http";
 import { request as httpsRequest } from "https";
 import { isIP } from "net";
-import { logger } from "../utils/logger.js";
-import type { GrantChangedEvent } from "../agents/notifications.js";
 
 /**
  * Reject URLs that would let an attacker-controlled (or mis-configured)
@@ -165,121 +135,12 @@ function isUnsafeIpv6Address(address: string): boolean {
   return false;
 }
 
-export type WebhookFormat = "cloudevents" | "slack" | "discord" | "raw";
-
-export interface WebhookEndpoint {
-  id: string;
-  url: string;
-  /** Optional HMAC secret. When present, signs every body. */
-  secret?: string;
-  format?: WebhookFormat;       // defaults to "cloudevents" or auto-detected
-  enabled?: boolean;            // default true
-  /** Which event kinds to deliver. Defaults to all grant events. */
-  subscribe?: Array<"grant-created" | "grant-approved" | "grant-denied" | "grant-revoked" | "grant-expired">;
-}
-
-const DEFAULT_SUBSCRIBE: NonNullable<WebhookEndpoint["subscribe"]> = [
-  "grant-created", "grant-approved", "grant-denied", "grant-revoked", "grant-expired",
-];
-
-const MAX_ATTEMPTS = 8;
-/** ms. First value is the initial wait; doubled each retry. */
-const BASE_DELAY_MS = 1_000;
-const MAX_DELAY_MS = 128_000;
-/** Bound one network attempt so a stalled endpoint cannot tie up delivery indefinitely. */
 const DEFAULT_ATTEMPT_TIMEOUT_MS = 10_000;
-
-function jitter(base: number): number {
-  // ±20 % jitter: multiplier in [0.8, 1.2].
-  const mult = 0.8 + Math.random() * 0.4;
-  return Math.min(Math.round(base * mult), MAX_DELAY_MS);
-}
-
-/** Auto-detect the best format from a URL when one isn't explicitly set. */
-export function detectFormat(url: string): WebhookFormat {
-  try {
-    const u = new URL(url);
-    if (u.hostname === "hooks.slack.com") return "slack";
-    if (u.hostname === "discord.com" || u.hostname === "discordapp.com") return "discord";
-  } catch { /* bad URL — caller will error on delivery */ }
-  return "cloudevents";
-}
-
-/**
- * UI-017: a DCR client_name is attacker-controlled. When interpolated into a
- * Slack `text` or Discord `content` it can trigger a real `@here`/`@everyone`
- * ping or render a deceptive `<url|label>` link. Neutralise the platform
- * control sequences (`@`, `<`, `>`, backtick) so the name renders as inert
- * text. (The name is already stripped of control chars at DCR registration;
- * this guards the chat-mention vector specifically.)
- */
-function neutralizeChatMentions(name: string): string {
-  return name
-    .replace(/@/g, "@​")   // break @here / @everyone / <@id> mentions
-    .replace(/</g, "(")
-    .replace(/>/g, ")")
-    .replace(/`/g, "'");
-}
-
-/** Build the outgoing body for a given format + grant event. */
-export function buildPayload(ev: GrantChangedEvent, format: WebhookFormat): Record<string, unknown> {
-  const g = ev.grant;
-  const action =
-    ev.kind === "grant-created"  ? "requested access" :
-    ev.kind === "grant-approved" ? "was approved" :
-    ev.kind === "grant-denied"   ? "was denied" :
-    ev.kind === "grant-revoked"  ? "was revoked" :
-                                    "expired";
-  const detail = `preset: ${g.preset} · status: ${g.status}` +
-    (g.conditions?.expiresAt ? ` · expires ${g.conditions.expiresAt}` : "");
-
-  if (format === "slack" || format === "discord") {
-    const safeLine = `Agent '${neutralizeChatMentions(g.clientName)}' ${action}.`;
-    return format === "slack"
-      ? { text: `*mailpouch* — ${safeLine}\n${detail}` }
-      : { content: `**mailpouch** — ${safeLine}\n${detail}` };
-  }
-  if (format === "raw") {
-    return { kind: ev.kind, seq: ev.seq, grant: g };
-  }
-  // CloudEvents 1.0 envelope.
-  return {
-    specversion: "1.0",
-    id: `mp-${randomBytes(8).toString("hex")}`,
-    source: "mailpouch",
-    type: `com.mailpouch.${ev.kind.replace("-", ".")}`,
-    time: new Date().toISOString(),
-    datacontenttype: "application/json",
-    data: {
-      clientId: g.clientId,
-      clientName: g.clientName,
-      status: g.status,
-      preset: g.preset,
-      conditions: g.conditions,
-      totalCalls: g.totalCalls,
-    },
-  };
-}
-
-function sign(body: string, secret: string): string {
-  const mac = createHmac("sha256", secret).update(body, "utf-8").digest("hex");
-  return `sha256=${mac}`;
-}
-
 /** One HTTP reply; `body` holds at most the bytes the caller asked to read. */
 export interface PostResult {
   status: number;
   ok: boolean;
   body: string;
-}
-
-export interface DeliveryResult {
-  endpointId: string;
-  url: string;
-  ok: boolean;
-  status?: number;
-  attempts: number;
-  lastError?: string;
 }
 
 export interface ResolvedWebhookAddress {
@@ -296,8 +157,6 @@ const resolveWebhookHostname: WebhookHostnameResolver = async hostname =>
 export interface WebhookDispatcherDeps {
   /** Override fetch for tests. */
   fetcher?: typeof globalThis.fetch;
-  /** Override sleep for deterministic tests. */
-  sleep?: (ms: number) => Promise<void>;
   /** Override hostname resolution for deterministic tests. */
   resolveHostname?: WebhookHostnameResolver;
   /** Per-attempt timeout in milliseconds. Defaults to 10 seconds. */
@@ -313,14 +172,12 @@ export interface WebhookDispatcherDeps {
 
 export class WebhookDispatcher {
   private readonly fetcher?: typeof globalThis.fetch;
-  private readonly sleep: (ms: number) => Promise<void>;
   private readonly resolveHostname: WebhookHostnameResolver;
   private readonly allowPrivateTargets: boolean;
   private readonly attemptTimeoutMs: number;
 
   constructor(deps: WebhookDispatcherDeps = {}) {
     this.fetcher = deps.fetcher;
-    this.sleep = deps.sleep ?? ((ms) => new Promise(r => setTimeout(r, ms)));
     this.resolveHostname = deps.resolveHostname ?? resolveWebhookHostname;
     this.allowPrivateTargets = !!deps.allowPrivateTargets;
     this.attemptTimeoutMs = Number.isFinite(deps.attemptTimeoutMs) && (deps.attemptTimeoutMs ?? 0) > 0
@@ -504,84 +361,4 @@ export class WebhookDispatcher {
     return this.postWithTimeout(url, target, { ...headers, "Content-Length": String(Buffer.byteLength(body)) }, body, timeoutMs, maxResponseBytes);
   }
 
-  /**
-   * Deliver one event to one endpoint with retry/backoff. Resolves with
-   * the final DeliveryResult; never rejects (failures logged + returned).
-   */
-  async deliver(endpoint: WebhookEndpoint, ev: GrantChangedEvent): Promise<DeliveryResult> {
-    const subscribe = endpoint.subscribe ?? DEFAULT_SUBSCRIBE;
-    if (!subscribe.includes(ev.kind as typeof DEFAULT_SUBSCRIBE[number])) {
-      return { endpointId: endpoint.id, url: endpoint.url, ok: true, attempts: 0, lastError: "skipped_by_subscription" };
-    }
-    const url = parseWebhookUrl(endpoint.url);
-    if (!url) {
-      const msg = "invalid_target_rejected";
-      logger.warn(`Webhook ${endpoint.id} URL is not a credential-free HTTP(S) endpoint; rejecting`, "Webhooks");
-      return { endpointId: endpoint.id, url: endpoint.url, ok: false, attempts: 0, lastError: msg };
-    }
-    // The private-target opt-in only relaxes private address checks. It never
-    // allows another scheme, redirects, or credentials embedded in the URL.
-    if (!this.allowPrivateTargets && isPrivateWebhookTarget(endpoint.url)) {
-      const msg = "private_target_rejected";
-      logger.warn(`Webhook ${endpoint.id} url targets a private/loopback/link-local address; rejecting`, "Webhooks");
-      return { endpointId: endpoint.id, url: endpoint.url, ok: false, attempts: 0, lastError: msg };
-    }
-    const format = endpoint.format ?? detectFormat(endpoint.url);
-    const payload = buildPayload(ev, format);
-    const body = JSON.stringify(payload);
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "Content-Length": String(Buffer.byteLength(body)),
-      "User-Agent": "mailpouch/1 (+https://github.com/chandshy/mailpouch)",
-    };
-    if (endpoint.secret) headers["X-Mailpouch-Signature-256"] = sign(body, endpoint.secret);
-
-    let lastError = "";
-    let status: number | undefined;
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      try {
-        const deadline = Date.now() + this.attemptTimeoutMs;
-        const remaining = () => {
-          const timeoutMs = deadline - Date.now();
-          if (timeoutMs <= 0) throw new Error("attempt_timeout");
-          return timeoutMs;
-        };
-        const targets = await this.resolveTarget(url, remaining());
-        // Cycle through validated answers between retries; each connection is
-        // pinned to the chosen address rather than re-resolving its hostname.
-        const target = targets[(attempt - 1) % targets.length];
-        const res = await this.postWithTimeout(url, target, headers, body, remaining());
-        status = res.status;
-        if (res.status >= 300 && res.status < 400) {
-          return { endpointId: endpoint.id, url: endpoint.url, ok: false, status, attempts: attempt, lastError: "redirect_rejected" };
-        }
-        if (res.ok) {
-          return { endpointId: endpoint.id, url: endpoint.url, ok: true, status, attempts: attempt };
-        }
-        lastError = `HTTP ${res.status}`;
-        // 4xx other than 408/429 is a permanent client error — stop retrying.
-        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-          return { endpointId: endpoint.id, url: endpoint.url, ok: false, status, attempts: attempt, lastError };
-        }
-      } catch (err) {
-        lastError = (err as Error).message;
-        if (lastError === "private_target_rejected") {
-          logger.warn(`Webhook ${endpoint.id} hostname resolved to a private/reserved address; rejecting`, "Webhooks");
-          return { endpointId: endpoint.id, url: endpoint.url, ok: false, attempts: attempt, lastError };
-        }
-      }
-      if (attempt < MAX_ATTEMPTS) {
-        const waitMs = jitter(Math.min(BASE_DELAY_MS * 2 ** (attempt - 1), MAX_DELAY_MS));
-        await this.sleep(waitMs);
-      }
-    }
-    logger.warn(`Webhook ${endpoint.id} exhausted ${MAX_ATTEMPTS} attempts: ${lastError}`, "Webhooks");
-    return { endpointId: endpoint.id, url: endpoint.url, ok: false, status, attempts: MAX_ATTEMPTS, lastError };
-  }
-
-  /** Deliver to every enabled endpoint in parallel. Returns per-endpoint results. */
-  async deliverAll(endpoints: WebhookEndpoint[], ev: GrantChangedEvent): Promise<DeliveryResult[]> {
-    const active = endpoints.filter(e => e.enabled !== false);
-    return Promise.all(active.map(e => this.deliver(e, ev)));
-  }
 }

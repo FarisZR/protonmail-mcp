@@ -14,7 +14,7 @@ afterEach(() => {
 
 describe("writeOwnerOnlyJsonAtomically", () => {
   it("replaces the target without leaving a temporary file", () => {
-    dir = mkdtempSync(join(tmpdir(), "mailpouch-atomic-json-"));
+    dir = mkdtempSync(join(tmpdir(), "protonmail-mcp-atomic-json-"));
     const path = join(dir, "state.json");
 
     writeOwnerOnlyJsonAtomically(path, { enabled: true, count: 2 });
@@ -24,7 +24,7 @@ describe("writeOwnerOnlyJsonAtomically", () => {
   });
 
   it("removes a sensitive temporary file when the atomic rename fails", () => {
-    dir = mkdtempSync(join(tmpdir(), "mailpouch-atomic-json-"));
+    dir = mkdtempSync(join(tmpdir(), "protonmail-mcp-atomic-json-"));
     const path = join(dir, "state.json");
     // A directory at the destination makes rename fail on every supported OS.
     mkdirSync(path);

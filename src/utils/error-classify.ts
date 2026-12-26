@@ -141,7 +141,7 @@ export function classifyError(
     return {
       category: "auth",
       message:
-        "Mail server authentication failed. Check the mailbox credentials in Settings.",
+        "Mail server authentication failed. Ask the operator to check Bridge credentials with protonmail-mcp doctor.",
     };
   }
 

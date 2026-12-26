@@ -1,16 +1,5 @@
-/**
- * Persistence for {@link AgentGrant} records.
- *
- * A single JSON file (`~/.mailpouch-agents.json`) holds every grant the
- * server has ever seen, across all three statuses. Writes are atomic via
- * tmp→rename, consistent with the rest of the project's credential-hygiene
- * story. The file is mode 0600.
- *
- * We deliberately keep this in memory as a Map<clientId, AgentGrant> and
- * flush the whole file on every mutation. n is small (<100 grants even in
- * aggressive use), JSON serialization is tens of μs, and atomic writes
- * eliminate the need for a lockfile.
- */
+/** Grants are shared by the operator CLI and daemon. Writers lock the file,
+ * reload current state, then atomically replace it with owner-only permissions. */
 
 import { readFileSync, existsSync } from "fs";
 import type { AgentGrant, AgentGrantStatus, GrantConditions } from "./types.js";
@@ -83,7 +72,7 @@ export interface ApproveArgs {
 export interface AgentGrantStoreOptions {
   /**
    * Test-only override for the durable rate-quota ledger. Production derives
-   * this from the grants path so profile and MAILPOUCH_AGENTS overrides always
+   * this from the grants path so grants and quotas always
    * share the same quota state.
    */
   quotaPath?: string;
@@ -134,7 +123,7 @@ export class AgentGrantStore {
 
   /**
    * PERM-006: run a structural mutation under a cross-process advisory lock.
-   * Both the MCP server and the settings server hold their own AgentGrantStore
+   * Both the MCP server and the operator CLI hold their own AgentGrantStore
    * instance over the same file; without locking + a reload-merge, one
    * process's whole-file rewrite silently drops grants the other process
    * created or modified. We reload the on-disk state under the lock, MERGE the
@@ -255,7 +244,7 @@ export class AgentGrantStore {
    * owner revoked whose grant was later pruned gets a pending request instead,
    * so pruning never turns a revocation into access. The preset is
    * `full` because the global preset is always intersected as the ceiling: the
-   * deployment's single MAILPOUCH_PERMISSION_PRESET decides what agents can do.
+   * deployment's single PROTONMAIL_MCP_PERMISSION_PRESET decides what agents can do.
    */
   ensureAutoApproved(args: CreatePendingArgs): AgentGrant {
     return this.mutate(() => {
@@ -280,54 +269,6 @@ export class AgentGrantStore {
       this.persist();
       if (!existing) notifications.emitGrantChanged("grant-created", grant);
       notifications.emitGrantChanged("grant-approved", grant);
-      return grant;
-    });
-  }
-
-  /**
-   * Ensure an *active* grant exists for a service account (client_credentials).
-   * Unlike the interactive flow (createPending → approve), a service account is
-   * pre-approved out-of-band at issuance, so its grant is born active. Called at
-   * startup for each persisted service account; idempotent — refreshes the
-   * preset/conditions/name on an existing grant and (re-)activates it, so an
-   * operator re-issuing or editing an account converges the grant.
-   */
-  ensureActiveServiceGrant(args: {
-    clientId: string;
-    clientName: string;
-    preset: PermissionPreset;
-    conditions?: GrantConditions;
-  }): AgentGrant {
-    return this.mutate(() => {
-      const now = new Date().toISOString();
-      const existing = this.grants.get(args.clientId);
-      const grant: AgentGrant = {
-        clientId: args.clientId,
-        clientName: args.clientName || "(service account)",
-        status: "active",
-        preset: args.preset,
-        conditions: args.conditions,
-        createdAt: existing?.createdAt ?? now,
-        approvedAt: existing?.approvedAt ?? now,
-        totalCalls: existing?.totalCalls ?? 0,
-        // Carried forward with totalCalls: this rebuild runs on every
-        // client_credentials login, so dropping it reset service accounts to
-        // "last used: never" no matter how many calls they had made.
-        lastCallAt: existing?.lastCallAt,
-        transport: "http",
-        credentialKind: "service_account",
-        note: LEGACY_SERVICE_ACCOUNT_GRANT_NOTE,
-      };
-      // No-op re-verify of an already-active service grant: this runs on EVERY
-      // client_credentials login, so re-emitting a "grant-approved" event here
-      // spammed a notification/toast on each re-auth (e.g. cowork reconnecting).
-      // Only notify on a real transition — first creation, or (re)activation of
-      // a grant that wasn't already active.
-      const wasActive = existing?.status === "active";
-      this.grants.set(args.clientId, grant);
-      this.persist();
-      if (!existing) notifications.emitGrantChanged("grant-created", grant);
-      else if (!wasActive) notifications.emitGrantChanged("grant-approved", grant);
       return grant;
     });
   }
@@ -384,7 +325,7 @@ export class AgentGrantStore {
       this.revokedClientIds.add(clientId);
       this.persist();
       // Distinguish "deny" (never-approved pending grant rejected) from
-      // "revoke" (previously-approved grant taken back) for UI filtering.
+      // "revoke" (previously-approved grant taken back).
       notifications.emitGrantChanged(wasPending ? "grant-denied" : "grant-revoked", g);
       return g;
     });

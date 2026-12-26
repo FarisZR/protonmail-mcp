@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { accessLabelFolder, scopeLabelTool, requireLabelToolScope, labelAllowedFolders, labelScopedImap, assertLabelAccessCurrent, labelToolVisible, LABEL_HIDDEN_TOOLS } from "./label-access.js";
+import { accessLabelFolder, scopeLabelTool, labelAllowedFolders, labelScopedImap, assertLabelAccessCurrent, labelToolVisible } from "./label-access.js";
 import { allToolDefs } from "../tools/registry.js";
 import { SimpleIMAPService, parseIdentityHeaders } from "../services/simple-imap-service.js";
 import { handlers as reading } from "../tools/reading.js";
@@ -441,9 +441,25 @@ describe("transparent backend mail filter", () => {
     }
     if (change === "revocation") expect(await view.getEmailById("42", "INBOX")).toBeNull();
   });
+  it("reauthorizes each attachment chunk and refuses to continue after label removal", async () => {
+    const { approved, imap, mailboxes } = fixture();
+    approved.attachment = "a".repeat(25_000) + "private tail";
+    const read = (offset = 0) => reading.download_attachment({
+      args: { email_id: "42", folder: "INBOX", attachment_index: 0, format: "text", offset },
+      imapService: labelScopedImap(imap, folder),
+      ok: (structuredContent: unknown) => ({ structuredContent, content: [] }),
+    } as unknown as ToolCallContext);
+    const first = await read();
+    expect(first.structuredContent?.nextOffset).toBe(24_000);
+    expect(JSON.stringify(first)).not.toContain("private tail");
+    mailboxes.set(folder, []);
+    const blocked = await read(24_000);
+    expect(blocked.isError).toBe(true);
+    expect(JSON.stringify(blocked)).not.toContain("private tail");
+  });
   it("allows attachments and flag changes only for approved physical-folder UIDs", async () => {
     const { view, hidden, approved, client } = fixture();
-    expect(Buffer.from((await view.downloadAttachment("42", 0, "INBOX"))!.content, "base64").toString()).toContain("Approved attachment");
+    expect((await view.downloadAttachment("42", 0, "INBOX"))!.content.toString()).toContain("Approved attachment");
     expect(await view.downloadAttachment("43", 0, "INBOX")).toBeNull();
     expect(await view.markEmailRead("42", true, "INBOX")).toBe(true);
     await expect(view.markEmailRead("43", true, "INBOX")).rejects.toThrow("Email 43 not found");
@@ -543,10 +559,9 @@ describe("label-scoped organizing, drafts, and tool visibility", () => {
 
   it("denies service members that have no label-scoped form, without breaking promise resolution", async () => {
     const { view, imap } = fixture();
-    const raw = vi.spyOn(imap, "deleteEmail");
-    for (const call of [() => view.deleteEmail("42"), () => view.bulkDeleteEmails(["42"]), () => view.emptyTrash(), () => view.deleteFolder("Labels/Work")]) {
-      await expect(call()).rejects.toThrow("Mailbox operation unavailable");
-    }
+    const raw = vi.spyOn(imap, "readMailboxEntries");
+    await expect(view.readMailboxEntries("INBOX")).rejects.toThrow("Mailbox operation unavailable");
+    await expect(view.readLabelIdentities(folder)).rejects.toThrow("Mailbox operation unavailable");
     expect(raw).not.toHaveBeenCalled();
     expect(await Promise.resolve(view)).toBe(view);
   });
@@ -627,48 +642,12 @@ describe("label-scoped organizing, drafts, and tool visibility", () => {
     expect(mailboxes.get("Labels/Work")!.filter(m => m.internalId === "proton-a")).toHaveLength(2);
   });
 
-  it("classifies every registered tool and hides only tools without a scoped form", () => {
-    const unclassified = allToolDefs().map(def => def.name).filter(name => !labelToolVisible(name) && !LABEL_HIDDEN_TOOLS.has(name));
-    expect(unclassified).toEqual([]);
-    for (const tool of ["delete_email", "bulk_delete_emails", "empty_trash", "delete_folder", "fts_search", "get_logs", "remind_if_no_reply", "list_pending_reminders"]) {
-      expect(LABEL_HIDDEN_TOOLS.has(tool)).toBe(true);
-      expect(labelToolVisible(tool)).toBe(false);
+  it("only exposes reviewed, label-scoped mail tools", () => {
+    expect(allToolDefs().every(def => labelToolVisible(def.name))).toBe(true);
+    for (const name of ["delete_email", "empty_trash", "get_logs", "pass_get", "alias_list", "start_bridge", "some_future_tool"]) {
+      expect(() => scopeLabelTool(name, {}, folder)).toThrow("Unknown tool");
     }
-    for (const tool of ["move_to_trash", "archive_email", "move_email", "move_to_label", "remove_label", "save_draft",
-      "list_scheduled_emails", "cancel_scheduled_email", "create_folder", "rename_folder", "pass_get", "alias_list", "start_bridge"]) {
-      expect(labelToolVisible(tool)).toBe(true);
-    }
-    expect(labelToolVisible("some_future_tool")).toBe(false);
-  });
-});
-
-describe("mailbox policy denial audit", () => {
-  it.each(["get_logs", "read_surface:get_logs"])("records a known caller's %s denial without retaining arguments", tool => {
-    const write = vi.fn();
-    expect(() => requireLabelToolScope({ tool, args: { body: "private contents" }, readFolder: () => folder,
-      caller: { clientId: "test-agent", clientName: "Test agent" }, audit: { write }, errorMessage: e => (e as Error).message,
-    })).toThrow("Unknown tool");
-    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tool, ok: false, argHash: expect.any(String) }));
-    expect(JSON.stringify(write.mock.calls)).not.toContain("private contents");
-  });
-  it.each(["pass_get", "alias_list", "restart_server", "get_connection_status"])("never reads the mail policy for non-mail tool %s, even when it is unreadable", tool => {
-    const readFolder = vi.fn(() => { throw new Error("Mailbox unavailable"); });
-    const write = vi.fn();
-    expect(requireLabelToolScope({ tool, args: {}, readFolder, caller: { clientId: "a", clientName: "A" }, audit: { write }, errorMessage: String })).toBeUndefined();
-    expect(readFolder).not.toHaveBeenCalled();
-    expect(write).not.toHaveBeenCalled();
-  });
-  it("audits unreadable configuration and rethrows the original error", () => {
-    const error = new Error("Mailbox unavailable");
-    const write = vi.fn();
-    let received: unknown;
-    try {
-      requireLabelToolScope({ tool: "send_email", args: {}, readFolder: () => { throw error; },
-        caller: { clientId: "agent", clientName: "Agent" }, audit: { write }, errorMessage: String,
-      });
-    } catch (caught) { received = caught; }
-    expect(received).toBe(error);
-    expect(write).toHaveBeenCalledTimes(1);
+    expect(() => labelScopedImap(new SimpleIMAPService(), "")).toThrow();
   });
 });
 

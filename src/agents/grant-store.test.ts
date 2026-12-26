@@ -7,7 +7,7 @@ import { tmpdir } from "os";
 import { randomBytes } from "crypto";
 
 function tmpPath(): string {
-  return join(tmpdir(), `mailpouch-agents-${randomBytes(6).toString("hex")}.json`);
+  return join(tmpdir(), `protonmail-mcp-agents-${randomBytes(6).toString("hex")}.json`);
 }
 
 function removeStoreFiles(storePath: string): void {
@@ -160,7 +160,7 @@ describe("AgentGrantStore", () => {
     // readFileSync on a directory fails with EISDIR. This is portable enough
     // to exercise the security-relevant distinction without relying on
     // chmod, which privileged test runners can bypass.
-    const directoryPath = mkdtempSync(join(tmpdir(), "mailpouch-agents-directory-"));
+    const directoryPath = mkdtempSync(join(tmpdir(), "protonmail-mcp-agents-directory-"));
     const s = new AgentGrantStore(directoryPath);
     try {
       expect(s.getAuthorizationSnapshot("pmc_1")).toEqual({ kind: "unavailable" });
@@ -189,43 +189,6 @@ describe("AgentGrantStore", () => {
     } finally {
       s.close();
     }
-  });
-
-  it("ensureActiveServiceGrant notifies once on create, NOT on every re-verify (no toast spam)", () => {
-    const s = new AgentGrantStore(path);
-    const kinds: string[] = [];
-    const unsub = notifications.subscribe((ev) => kinds.push(ev.kind));
-    try {
-      const args = { clientId: "pmc_cc", clientName: "cowork", preset: "full" as const };
-      s.ensureActiveServiceGrant(args); // first login → created
-      s.ensureActiveServiceGrant(args); // client_credentials re-auth → no-op, silent
-      s.ensureActiveServiceGrant(args); // again → still silent
-      expect(kinds).toEqual(["grant-created"]);
-      expect(s.get("pmc_cc")?.status).toBe("active");
-    } finally { unsub(); }
-  });
-
-  it("ensureActiveServiceGrant preserves call counters across client_credentials re-auth", () => {
-    const s = new AgentGrantStore(path);
-    const args = { clientId: "pmc_cnt", clientName: "cron", preset: "full" as const };
-    s.ensureActiveServiceGrant(args);
-    s.recordCall("pmc_cnt");
-    const afterCall = s.get("pmc_cnt");
-    expect(afterCall?.lastCallAt).toBeDefined();
-    s.ensureActiveServiceGrant(args); // re-auth must not reset "last used" to never
-    expect(s.get("pmc_cnt")?.lastCallAt).toBe(afterCall?.lastCallAt);
-    expect(s.get("pmc_cnt")?.totalCalls).toBe(1);
-  });
-
-  it("ensureActiveServiceGrant re-activating a non-active grant DOES notify (grant-approved)", () => {
-    const s = new AgentGrantStore(path);
-    s.createPending({ clientId: "pmc_cc2", clientName: "cowork" }); // pending, not active
-    const kinds: string[] = [];
-    const unsub = notifications.subscribe((ev) => kinds.push(ev.kind));
-    try {
-      s.ensureActiveServiceGrant({ clientId: "pmc_cc2", clientName: "cowork", preset: "full" });
-      expect(kinds).toEqual(["grant-approved"]); // real transition pending→active
-    } finally { unsub(); }
   });
 
   it("createPending seeds a pending grant and persists it", () => {
@@ -429,14 +392,14 @@ describe("AgentGrantStore", () => {
   });
 
   it.runIf(process.platform !== "win32")("shares a quota ledger through grants-file symlink aliases", () => {
-    const dir = mkdtempSync(join(tmpdir(), "mailpouch-quota-alias-"));
+    const dir = mkdtempSync(join(tmpdir(), "protonmail-mcp-quota-alias-"));
     const realGrantPath = join(dir, "real-grants.json");
     const aliasGrantPath = join(dir, "alias-grants.json");
     const firstDaemon = new AgentGrantStore(realGrantPath);
     let aliasDaemon: AgentGrantStore | undefined;
     try {
       // Materialize the target before making its file alias, mirroring an
-      // existing MAILPOUCH_AGENTS override reached through a symlink.
+      // existing grants file reached through a symlink.
       firstDaemon.createPending({ clientId: "pmc_1", clientName: "A" });
       symlinkSync(realGrantPath, aliasGrantPath);
       aliasDaemon = new AgentGrantStore(aliasGrantPath);

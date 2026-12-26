@@ -15,7 +15,7 @@ import type { ToolCallContext, ToolDef } from "./types.js";
 
 /** Tools whose inputSchema carries a `from` sender argument. */
 export const SENDER_TOOLS: ReadonlySet<string> = new Set([
-  "send_email", "reply_to_email", "forward_email", "schedule_email",
+  "send_email", "reply_to_email", "forward_email",
 ]);
 
 /**
@@ -78,29 +78,21 @@ export async function ownAddresses(ctx: ToolCallContext): Promise<string[]> {
   return lookup.available ? lookup.addresses : [];
 }
 
-/**
- * Advertise the account's sender addresses on every sender tool's `from`
- * field. `enumerate` also lists them as `examples`; only meaningful when every
- * call goes to the same account (an `account_id`-routed call has other
- * addresses). No restrictive enum or pattern: it would block `+tag` forms and
- * addresses added after the client fetched the schema, which the handler
- * accepts; resolveSenderAddress is the one place that refuses a sender.
- */
+/** Advertise known addresses without blocking +tags or addresses added later. */
 export function withSenderAddressHints(
   defs: ToolDef[],
   addresses: readonly string[],
-  opts: { login: string; enumerate: boolean; accountLabel?: string },
+  login: string,
 ): ToolDef[] {
   const allowed = [...addresses];
-  if (opts.login && !isKnownSender(opts.login, allowed)) allowed.unshift(opts.login);
+  if (login && !isKnownSender(login, allowed)) allowed.unshift(login);
   if (allowed.length === 0) return defs;
-  const scope = opts.accountLabel ? ` (account ${opts.accountLabel}; other accounts have their own addresses)` : "";
   const field = {
     type: "string",
-    ...(opts.enumerate ? { examples: allowed } : {}),
+    examples: allowed,
     description:
-      `Sender address (optional). This Proton account can send from: ${allowed.join(", ")}${scope}. `
-      + `Omit to send from ${opts.login || allowed[0]}. Any other address is rejected.`,
+      `Sender address (optional). This Proton account can send from: ${allowed.join(", ")}. `
+      + `Omit to send from ${login || allowed[0]}. Any other address is rejected.`,
   };
   return defs.map(def => {
     if (!SENDER_TOOLS.has(def.name)) return def;

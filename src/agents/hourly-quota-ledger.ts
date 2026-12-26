@@ -2,8 +2,7 @@
  * Durable, cross-process reservations for grant-scoped hourly tool caps.
  *
  * This deliberately uses SQLite's `BEGIN IMMEDIATE` write transaction rather
- * than a hand-rolled lock file. Multiple daemon processes may legitimately
- * exist while troubleshooting (`MAILPOUCH_NO_SINGLETON=1`), and an advisory
+ * than a hand-rolled lock file. When multiple processes share a ledger, an advisory
  * lock that can time out or reclaim based only on age would allow two callers
  * to admit the final quota slot. SQLite serializes the prune/count/insert
  * critical section and recovers locks through its journal protocol after a
@@ -11,29 +10,15 @@
  */
 
 import { chmodSync, existsSync, realpathSync, statSync } from "fs";
-import { createRequire } from "module";
+import type { DatabaseSync as SqliteDatabase, StatementSync as SqliteStatement } from "node:sqlite";
 import { basename, dirname, join, normalize, resolve } from "path";
 import { logger } from "../utils/logger.js";
 import { MAX_AGENT_TOOL_CALLS_PER_HOUR, isValidAgentToolHourlyCap } from "./grant-conditions.js";
 
-const require = createRequire(import.meta.url);
+
 
 const HOUR_MS = 60 * 60 * 1_000;
 const SQLITE_BUSY_TIMEOUT_MS = 250;
-
-interface SqliteStatement {
-  run(...params: unknown[]): { changes: number };
-  get(...params: unknown[]): unknown;
-}
-
-interface SqliteDatabase {
-  exec(sql: string): void;
-  prepare(sql: string): SqliteStatement;
-  pragma(source: string, options?: { simple?: boolean }): unknown;
-  close(): void;
-}
-
-type DatabaseConstructor = new (path: string) => SqliteDatabase;
 
 export interface HourlyToolReservation {
   allowed: boolean;
@@ -153,22 +138,23 @@ export class HourlyQuotaLedger {
   private getDatabase(): SqliteDatabase {
     if (this.db) return this.db;
 
-    const Database = require("better-sqlite3") as unknown as DatabaseConstructor;
+    const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
     let db: SqliteDatabase | null = null;
     try {
-      db = new Database(this.path);
+      db = new DatabaseSync(this.path);
       this.enforceOwnerOnlyFiles();
 
-      const journalMode = String(db.pragma("journal_mode = WAL", { simple: true })).toLowerCase();
+      const pragma = (name: string) => Object.values(db!.prepare("PRAGMA " + name).get() ?? {})[0];
+      const journalMode = String(pragma("journal_mode = WAL")).toLowerCase();
       if (journalMode !== "wal") throw new Error(`Hourly quota ledger refused WAL mode (got ${journalMode})`);
 
-      db.pragma("synchronous = FULL");
-      if (Number(db.pragma("synchronous", { simple: true })) !== 2) {
+      db.exec("PRAGMA synchronous = FULL");
+      if (Number(pragma("synchronous")) !== 2) {
         throw new Error("Hourly quota ledger refused FULL synchronous mode");
       }
 
-      db.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
-      if (Number(db.pragma("busy_timeout", { simple: true })) !== SQLITE_BUSY_TIMEOUT_MS) {
+      db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+      if (Number(pragma("busy_timeout")) !== SQLITE_BUSY_TIMEOUT_MS) {
         throw new Error("Hourly quota ledger refused configured busy timeout");
       }
 
@@ -184,7 +170,7 @@ export class HourlyQuotaLedger {
         CREATE INDEX IF NOT EXISTS hourly_tool_reservations_expiry
           ON hourly_tool_reservations (reserved_at_ms);
       `);
-      const quickCheck = String(db.pragma("quick_check", { simple: true })).toLowerCase();
+      const quickCheck = String(pragma("quick_check")).toLowerCase();
       if (quickCheck !== "ok") throw new Error(`Hourly quota ledger integrity check failed (${quickCheck})`);
 
       this.enforceOwnerOnlyFiles();

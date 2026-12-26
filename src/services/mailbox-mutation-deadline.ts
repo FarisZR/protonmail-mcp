@@ -28,12 +28,7 @@ export const MAILBOX_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   "bulk_move_to_label",
   "remove_label",
   "bulk_remove_label",
-  "delete_email",
-  "bulk_delete",
-  "bulk_delete_emails",
-  "empty_trash",
   "create_folder",
-  "delete_folder",
   "rename_folder",
 ]);
 
@@ -42,7 +37,6 @@ export const SMTP_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   "send_email",
   "reply_to_email",
   "forward_email",
-  "send_test_email",
 ]);
 
 /** Every client-requested mail operation that can cross an account transport. */
@@ -54,7 +48,7 @@ export const ACCOUNT_MAIL_MUTATION_TOOLS: ReadonlySet<string> = new Set([
 type AbortKind = "client cancellation" | "server deadline" | "shared transport cancellation";
 
 export class MailboxMutationDeadlineError extends Error {
-  readonly code = "MAILPOUCH_MAILBOX_MUTATION_ABORTED";
+  readonly code = "PROTONMAIL_MCP_MAILBOX_MUTATION_ABORTED";
   readonly outcomeUnknown: boolean;
 
   constructor(tool: string, kind: AbortKind, outcomeUnknown: boolean, transportError?: unknown) {

@@ -1,5 +1,5 @@
 /**
- * Helper utilities for mailpouch
+ * Helper utilities for protonmail-mcp
  */
 
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";

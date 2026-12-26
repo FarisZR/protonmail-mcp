@@ -426,12 +426,11 @@ describe("mailbox mutation request deadline", () => {
   it("covers direct sends and mixed reply/forward operations with the same deadline", () => {
     for (const tool of [
       "send_email",
-      "send_test_email",
       "reply_to_email",
       "forward_email",
       "save_draft",
       "move_email",
-      "delete_email",
+      "move_to_trash",
     ]) {
       expect(ACCOUNT_MAIL_MUTATION_TOOLS.has(tool), tool).toBe(true);
     }

@@ -59,7 +59,7 @@ function expectReceipt(result: ToolResult) {
 afterEach(() => { vi.useRealTimers(); });
 
 describe("mail tool delivery outcomes and final validation", () => {
-  it.each(["send_email", "send_test_email", "reply_to_email", "forward_email"])(
+  it.each(["send_email", "reply_to_email", "forward_email"])(
     "preserves a content-free %s receipt when final access validation rejects", async tool => {
       const { invoke, sendEmail } = fixture(tool);
       const result = await executeMailTool({ invoke, validate: async () => { throw new Error(privateContent); } });

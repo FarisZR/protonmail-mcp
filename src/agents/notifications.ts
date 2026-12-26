@@ -1,22 +1,9 @@
-/**
- * Minimal in-process event bus for agent-related notifications.
- *
- * Subscribers include:
- *   - the settings UI's SSE endpoint (live updates in the browser tab)
- *   - the tray icon updater (dynamic "Pending: N" item)
- *
- * The bus is deliberately simple: one event type ("grant-changed") carrying
- * a snapshot of the grant record. Consumers decide what to do with it.
- * Decoupling via events means the store doesn't need to know about either
- * the UI or the tray — they subscribe independently.
- */
-
 import { EventEmitter } from "events";
 import type { AgentGrant } from "./types.js";
 
 type NotificationKind =
   | "grant-created"    // new DCR → pending grant just created
-  | "grant-approved"   // user approved in UI
+  | "grant-approved"   // operator approved
   | "grant-denied"
   | "grant-revoked"
   | "grant-expired";   // grant manager flipped an expiry during a tool call
@@ -46,6 +33,4 @@ class NotificationBroker extends EventEmitter {
   get seq(): number { return this.sequence; }
 }
 
-// Module-scope singleton so both the settings server and the tray updater
-// can subscribe without threading the broker through every call site.
 export const notifications = new NotificationBroker();

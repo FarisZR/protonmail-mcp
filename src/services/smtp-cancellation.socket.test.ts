@@ -66,7 +66,7 @@ function configFor(port: number): ProtonMailConfig {
 let service: SMTPService | undefined;
 let server: Server | undefined;
 const acceptedSockets = new Set<Socket>();
-const originalPlaintextSetting = process.env.MAILPOUCH_SMTP_ALLOW_PLAINTEXT;
+const originalPlaintextSetting = process.env.PROTONMAIL_MCP_SMTP_ALLOW_PLAINTEXT;
 
 afterEach(async () => {
   await service?.close();
@@ -80,15 +80,15 @@ afterEach(async () => {
   server = undefined;
 
   if (originalPlaintextSetting === undefined) {
-    delete process.env.MAILPOUCH_SMTP_ALLOW_PLAINTEXT;
+    delete process.env.PROTONMAIL_MCP_SMTP_ALLOW_PLAINTEXT;
   } else {
-    process.env.MAILPOUCH_SMTP_ALLOW_PLAINTEXT = originalPlaintextSetting;
+    process.env.PROTONMAIL_MCP_SMTP_ALLOW_PLAINTEXT = originalPlaintextSetting;
   }
 });
 
 describe("SMTPService mutation cancellation real-socket integration", () => {
   it("hard-closes a send stalled while awaiting the final DATA response", async () => {
-    process.env.MAILPOUCH_SMTP_ALLOW_PLAINTEXT = "1";
+    process.env.PROTONMAIL_MCP_SMTP_ALLOW_PLAINTEXT = "1";
 
     const dataReceived = deferred<number>();
     const peerClosed = deferred<number>();

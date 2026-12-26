@@ -2,6 +2,7 @@
  * IMAP Service for reading emails via Proton Bridge
  */
 
+import { option } from "../config/env.js";
 import { ImapFlow, type FetchQueryObject } from 'imapflow';
 import type { Attachment } from 'mailparser';
 import { simpleParser } from 'mailparser';
@@ -25,24 +26,10 @@ import { classifyError, ConnectionStateError } from '../utils/error-classify.js'
 import { tracer, type SpanTags } from '../utils/tracer.js';
 import { BRIDGE_MIN_VERSION } from '../config/schema.js';
 import {
-  assertE2EMailboxIdentity,
-  assertE2EUidPlusCapability,
-} from '../config/e2e-mailbox-identity.js';
-import {
   MailboxMutationDeadlineError,
   runAccountMailMutation as runMailboxMutation,
 } from './mailbox-mutation-deadline.js';
 import { assertScopedMailbox, withMailboxScopes } from './mailbox-scope-guard.js';
-
-/** Lock-held identity proof for every mutation: E2E harness proof plus any label-scoped authorization. */
-function assertMailboxIdentity(
-  folder: string,
-  uids: string[],
-  mailbox: false | { path?: string; uidValidity?: bigint } | null | undefined,
-): void {
-  assertScopedMailbox(folder, uids, mailbox);
-  assertE2EMailboxIdentity(folder, uids, mailbox);
-}
 
 /** imapflow's append() return value includes uid at runtime but it is omitted from the type declaration. */
 interface AppendResult { uid?: number }
@@ -370,9 +357,7 @@ export class SimpleIMAPService {
 
   private static readonly CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
-  /** PARSE-014: upper bound on a single attachment download. Raw + base64 +
-   *  parser overhead are held in memory simultaneously, so the effective peak
-   *  is ~2.5x this. 25 MB matches Proton's own attachment limit. */
+  /** Per-file guard, independent of the MCP response chunk size. */
   private static readonly MAX_ATTACHMENT_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 
   private getCacheEntry(uid: string, folder: string): EmailMessage | undefined {
@@ -461,7 +446,7 @@ export class SimpleIMAPService {
     /** Label for logs (e.g. "Bulk move"). */
     opName: string;
     folder: string;
-    /** Live Bridge E2E revalidation immediately before every wire mutation. */
+    /** Revalidate the mailbox scope immediately before every wire mutation. */
     beforeMutation?: () => void;
     /** Optional single trailing step run once, only if a per-UID fallback was
      *  used (IMAP-016: e.g. one EXPUNGE for all \Deleted-flagged UIDs). */
@@ -684,10 +669,9 @@ export class SimpleIMAPService {
       // breaking the STARTTLS-on-1143 Bridge connection.
       const isLocalhost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
       const allowInsecure = allowInsecureBridge
-        || process.env.MAILPOUCH_INSECURE_BRIDGE === '1';
+        || option("INSECURE_BRIDGE") === '1';
 
-      // TLS options (cert pinning + insecure fallback) — the same decision the
-      // settings connection-check uses, shared via bridge-tls.ts.
+      // Use the same pinned trust anchor as SMTP.
       const tls = buildBridgeTlsConfig(host, bridgeCertPath, allowInsecure);
       for (const l of tls.logs) logger[l.level](`IMAP: ${l.msg}`, 'IMAPService');
       this.insecureTls = tls.insecure;
@@ -721,6 +705,7 @@ export class SimpleIMAPService {
         host,
         port,
         secure: useSecure,
+        doSTARTTLS: !useSecure,
         auth: username && password ? {
           user: username,
           pass: password
@@ -803,7 +788,7 @@ export class SimpleIMAPService {
       // swallow any failure — a missing ID response is not actionable.
       const idFn = (this.client as unknown as { id?: (info?: Record<string, string>) => Promise<Record<string, string>> }).id;
       if (typeof idFn !== 'function') return;
-      const info = await idFn.call(this.client, { name: 'mailpouch' });
+      const info = await idFn.call(this.client, { name: 'protonmail-mcp' });
       const name = String(info?.name ?? '');
       const version = String(info?.version ?? '');
       if (!version) return;
@@ -913,7 +898,7 @@ export class SimpleIMAPService {
 
   private mutationConnectionUnavailable(): ConnectionStateError {
     return new ConnectionStateError(
-      "mailpouch couldn't perform the mailbox change because the IMAP connection is unavailable. " +
+      "protonmail-mcp couldn't perform the mailbox change because the IMAP connection is unavailable. " +
       "Make sure Proton Bridge is running and signed in, then try again.",
     );
   }
@@ -953,8 +938,8 @@ export class SimpleIMAPService {
     // the user is told exactly what to fix rather than an opaque failure.
     if (this.idleAuthFailure) {
       throw new ConnectionStateError(
-        `mailpouch can't sign in to your Proton mailbox — ${this.idleAuthFailure.message} ` +
-        `Open the mailpouch Settings UI → Connection, update the Bridge password, then restart mailpouch. ` +
+        `protonmail-mcp can't sign in to your Proton mailbox — ${this.idleAuthFailure.message} ` +
+        `Run setup-bridge again with the current Bridge password and restart protonmail-mcp. ` +
         `Mailbox tools won't work until this is fixed.`,
       );
     }
@@ -966,15 +951,15 @@ export class SimpleIMAPService {
         const cls = classifyError(err);
         if (cls.category === 'auth') {
           // Record it so further calls fail fast (no repeated lockout-feeding
-          // attempts) and the tray surfaces the warning blink.
+          // attempts).
           this.idleAuthFailure = { message: cls.message, at: new Date() };
           throw new ConnectionStateError(
-            `mailpouch can't sign in to your Proton mailbox — ${cls.message} ` +
-            `Open the mailpouch Settings UI → Connection, update the Bridge password, then restart mailpouch.`,
+            `protonmail-mcp can't sign in to your Proton mailbox — ${cls.message} ` +
+            `Run setup-bridge again with the current Bridge password and restart protonmail-mcp.`,
           );
         }
         throw new ConnectionStateError(
-          `mailpouch couldn't reach Proton Bridge — ${cls.message} ` +
+          `protonmail-mcp couldn't reach Proton Bridge — ${cls.message} ` +
           `Make sure Proton Bridge is running and signed in, then try again.`,
         );
       }
@@ -1469,14 +1454,14 @@ export class SimpleIMAPService {
     const lock = await this.client!.getMailboxLock(scope.folder);
     try {
       this.assertUidScope(scope, scope.folder);
-      assertMailboxIdentity(scope.folder, accepted, this.client!.mailbox);
+      assertScopedMailbox(scope.folder, accepted, this.client!.mailbox);
       const existing = await this.findExistingUidsInLockedFolder(accepted);
       rejected.push(...accepted.filter(id => !existing.has(id)));
       accepted = accepted.filter(id => existing.has(id));
       for (const chunk of chunkUidsForWire(accepted)) {
         await runMailboxMutation(this, () => {
           this.assertUidScope(scope, scope.folder);
-          assertMailboxIdentity(scope.folder, chunk.split(","), this.client!.mailbox);
+          assertScopedMailbox(scope.folder, chunk.split(","), this.client!.mailbox);
           return value
             ? this.client!.messageFlagsAdd(chunk, [flag], { uid: true })
             : this.client!.messageFlagsRemove(chunk, [flag], { uid: true });
@@ -1782,20 +1767,15 @@ export class SimpleIMAPService {
 
   /**
    * Download the binary content of an attachment.
-   * The content is sourced from the in-process email cache (populated by
-   * getEmailById / getEmails). If the email is not yet cached, a fetch is
-   * triggered first. `folderHint`, when supplied, is authoritative: IMAP UIDs
-   * are per-folder, so this method must not select another folder's same-UID
-   * cache entry or perform an all-folder fallback.
-   *
+   * Label-scoped reads always fetch fresh source with a mailbox identity check.
+   * A supplied folder hint is authoritative because UIDs are local to a folder.
    * Returns null if the email or attachment index is not found.
    */
   async downloadAttachment(emailId: string, attachmentIndex: number, folderHint?: string, scope?: MailboxUidScope): Promise<{
     filename: string;
     contentType: string;
     size: number;
-    content: string;
-    encoding: "base64";
+    content: Buffer;
   } | null> {
     this.validateEmailId(emailId);
     if (folderHint !== undefined) this.validateFolderName(folderHint);
@@ -1806,7 +1786,7 @@ export class SimpleIMAPService {
     // UIDs are mailbox-local. A caller that knows the source folder must get
     // the exact folder-qualified cache entry rather than whichever same-UID
     // message happens to have been cached first in another folder.
-    let emailMeta: EmailMessage | null | undefined = scope ? await this.getEmailById(emailId, folderHint, scope) : folderHint
+    let emailMeta: EmailMessage | null | undefined = scope ? await this.fetchEmailFullSource(emailId, folderHint, scope) : folderHint
       ? this.getCacheEntry(emailId, folderHint)
       : this.findCacheEntryByUid(emailId);
     if (scope && !emailMeta) return null;
@@ -1831,11 +1811,8 @@ export class SimpleIMAPService {
     // than silently returning the wrong file.
     const wantedName = att.filename;
 
-    // PARSE-014: downloading re-fetches the full RFC822 source then base64-
-    // encodes the whole attachment in memory (~raw + ~1.33x base64 + parser
-    // overhead held simultaneously). True streaming is a larger refactor;
-    // until then a bounded-size guard rejects oversize attachments before we
-    // commit that memory, with a clear error instead of an OOM.
+    // Bound the decoded file, not the base64 response. Scoped reads fetch
+    // the source once, under the UIDVALIDITY and Bridge identity checks.
     if (typeof att.size === 'number' && att.size > SimpleIMAPService.MAX_ATTACHMENT_DOWNLOAD_BYTES) {
       throw new Error(
         `Attachment is too large to download (${Math.round(att.size / (1024 * 1024))} MB; ` +
@@ -1865,8 +1842,7 @@ export class SimpleIMAPService {
     // PARSE-014 (hardened): the metadata guard above can be bypassed — cached
     // bodyStructure size is `?? 0` (extractAttachmentMeta) and a re-fetch could
     // report a larger attachment than the stale metadata claimed. Guard on the
-    // ACTUAL resolved byte length right before we base64-expand it (~1.33x),
-    // so an oversize attachment can't OOM regardless of what the metadata said.
+    // actual resolved byte length before passing it to the attachment handler.
     const rawBytes = Buffer.isBuffer(att.content)
       ? att.content.length
       : Buffer.byteLength(att.content as string, 'base64');
@@ -1877,22 +1853,9 @@ export class SimpleIMAPService {
       );
     }
 
-    let content: string;
-    if (Buffer.isBuffer(att.content)) {
-      content = att.content.toString('base64');
-    } else {
-      // Already a base64 string
-      content = att.content as string;
-    }
-
-    tags.sizeBytes = att.size;
-    return {
-      filename: att.filename,
-      contentType: att.contentType,
-      size: att.size,
-      content,
-      encoding: "base64",
-    };
+    const content = Buffer.isBuffer(att.content) ? att.content : Buffer.from(att.content!, "base64");
+    tags.sizeBytes = content.length;
+    return { filename: att.filename, contentType: att.contentType, size: content.length, content };
     }); // end tracer.span('imap.downloadAttachment')
   }
 
@@ -2126,7 +2089,7 @@ export class SimpleIMAPService {
       const lock = await this.client.getMailboxLock(folder);
 
       try {
-        assertMailboxIdentity(folder, [emailId], this.client.mailbox);
+        assertScopedMailbox(folder, [emailId], this.client.mailbox);
         const existing = await this.findExistingUidsInLockedFolder([emailId]);
         if (!existing.has(emailId)) {
           throw new Error(`Email ${emailId} not found in folder ${folder}`);
@@ -2134,12 +2097,12 @@ export class SimpleIMAPService {
 
         if (isRead) {
           await runMailboxMutation(this, async () => {
-            assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+            assertScopedMailbox(folder, [emailId], this.client!.mailbox);
             requireImapOk(await this.client!.messageFlagsAdd(emailId, ['\\Seen'], { uid: true }), 'STORE +FLAGS');
           });
         } else {
           await runMailboxMutation(this, async () => {
-            assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+            assertScopedMailbox(folder, [emailId], this.client!.mailbox);
             requireImapOk(await this.client!.messageFlagsRemove(emailId, ['\\Seen'], { uid: true }), 'STORE -FLAGS');
           });
         }
@@ -2198,7 +2161,7 @@ export class SimpleIMAPService {
       const lock = await this.client.getMailboxLock(folder);
 
       try {
-        assertMailboxIdentity(folder, [emailId], this.client.mailbox);
+        assertScopedMailbox(folder, [emailId], this.client.mailbox);
         const existing = await this.findExistingUidsInLockedFolder([emailId]);
         if (!existing.has(emailId)) {
           throw new Error(`Email ${emailId} not found in folder ${folder}`);
@@ -2206,12 +2169,12 @@ export class SimpleIMAPService {
 
         if (isStarred) {
           await runMailboxMutation(this, async () => {
-            assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+            assertScopedMailbox(folder, [emailId], this.client!.mailbox);
             requireImapOk(await this.client!.messageFlagsAdd(emailId, ['\\Flagged'], { uid: true }), 'STORE +FLAGS');
           });
         } else {
           await runMailboxMutation(this, async () => {
-            assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+            assertScopedMailbox(folder, [emailId], this.client!.mailbox);
             requireImapOk(await this.client!.messageFlagsRemove(emailId, ['\\Flagged'], { uid: true }), 'STORE -FLAGS');
           });
         }
@@ -2294,8 +2257,7 @@ export class SimpleIMAPService {
       const lock = await this.client.getMailboxLock(folder);
 
       try {
-        assertE2EUidPlusCapability(this.client.capabilities);
-        assertMailboxIdentity(folder, [emailId], this.client.mailbox);
+        assertScopedMailbox(folder, [emailId], this.client.mailbox);
         const existing = await this.findExistingUidsInLockedFolder([emailId]);
         if (!existing.has(emailId)) {
           throw new Error(`Email ${emailId} not found in folder ${folder}`);
@@ -2307,8 +2269,7 @@ export class SimpleIMAPService {
 
         const moveResult = await runMailboxMutation(this, () => {
           requireMoveCapability(this.client!.capabilities);
-          assertE2EUidPlusCapability(this.client!.capabilities);
-          assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+          assertScopedMailbox(folder, [emailId], this.client!.mailbox);
           return this.client!.messageMove(emailId, targetFolder, { uid: true });
         });
         uidplus = this.recordRelocatedUids(moveResult, relocated);
@@ -2382,7 +2343,7 @@ export class SimpleIMAPService {
       const lock = await this.client.getMailboxLock(folder);
 
       try {
-        assertMailboxIdentity(folder, [emailId], this.client.mailbox);
+        assertScopedMailbox(folder, [emailId], this.client.mailbox);
         const existing = await this.findExistingUidsInLockedFolder([emailId]);
         if (!existing.has(emailId)) {
           throw new Error(`Email ${emailId} not found in folder ${folder}`);
@@ -2390,7 +2351,7 @@ export class SimpleIMAPService {
 
         copiedMid = (await this.fetchMessageIdsForUids([emailId])).get(emailId);
         const copyResult = await runMailboxMutation(this, () => {
-          assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+          assertScopedMailbox(folder, [emailId], this.client!.mailbox);
           return this.client!.messageCopy(emailId, targetFolder, { uid: true });
         });
         uidplus = this.recordRelocatedUids(copyResult, relocated);
@@ -2442,16 +2403,14 @@ export class SimpleIMAPService {
       const lock = await this.client.getMailboxLock(folder);
 
       try {
-        assertE2EUidPlusCapability(this.client.capabilities);
-        assertMailboxIdentity(folder, [emailId], this.client.mailbox);
+        assertScopedMailbox(folder, [emailId], this.client.mailbox);
         const existing = await this.findExistingUidsInLockedFolder([emailId]);
         if (!existing.has(emailId)) {
           throw new Error(`Email ${emailId} not found in folder ${folder}`);
         }
 
         await runMailboxMutation(this, async () => {
-          assertE2EUidPlusCapability(this.client!.capabilities);
-          assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+          assertScopedMailbox(folder, [emailId], this.client!.mailbox);
           await this.expungeUids(emailId);
         });
         // Remove from cache using folder-qualified key
@@ -2535,19 +2494,19 @@ export class SimpleIMAPService {
 
       const lock = await this.client.getMailboxLock(folder);
       try {
-        assertMailboxIdentity(folder, [emailId], this.client.mailbox);
+        assertScopedMailbox(folder, [emailId], this.client.mailbox);
         const existing = await this.findExistingUidsInLockedFolder([emailId]);
         if (!existing.has(emailId)) {
           throw new Error(`Email ${emailId} not found in folder ${folder}`);
         }
         if (set) {
           await runMailboxMutation(this, async () => {
-            assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+            assertScopedMailbox(folder, [emailId], this.client!.mailbox);
             requireImapOk(await this.client!.messageFlagsAdd(emailId, [flag], { uid: true }), 'STORE +FLAGS');
           });
         } else {
           await runMailboxMutation(this, async () => {
-            assertMailboxIdentity(folder, [emailId], this.client!.mailbox);
+            assertScopedMailbox(folder, [emailId], this.client!.mailbox);
             requireImapOk(await this.client!.messageFlagsRemove(emailId, [flag], { uid: true }), 'STORE -FLAGS');
           });
         }
@@ -2678,8 +2637,7 @@ export class SimpleIMAPService {
       }
       const lock = await this.client.getMailboxLock(folder);
       try {
-        assertE2EUidPlusCapability(this.client.capabilities);
-        assertMailboxIdentity(folder, ids, this.client.mailbox);
+        assertScopedMailbox(folder, ids, this.client.mailbox);
         let existing: Set<string>;
         try {
           existing = await this.findExistingUidsInLockedFolder(ids);
@@ -2715,8 +2673,7 @@ export class SimpleIMAPService {
           present,
           beforeMutation: () => {
             requireMoveCapability(this.client!.capabilities);
-            assertE2EUidPlusCapability(this.client!.capabilities);
-            assertMailboxIdentity(folder, ids, this.client!.mailbox);
+            assertScopedMailbox(folder, ids, this.client!.mailbox);
           },
           perChunk: async (uidSet) => { uidplus = this.recordRelocatedUids(await this.client!.messageMove(uidSet, targetFolder, { uid: true }), relocated) || uidplus; },
           perUid: async (id) => { uidplus = this.recordRelocatedUids(await this.client!.messageMove(id, targetFolder, { uid: true }), relocated) || uidplus; },
@@ -2751,30 +2708,6 @@ export class SimpleIMAPService {
     }); // end tracer.span('imap.bulkMoveEmails')
   }
 
-  /**
-   * Resolve the Trash mailbox path. Prefers the server-reported specialUse
-   * `\\Trash` (so localised names like `Papelera` resolve correctly), falls
-   * back to a folder literally named "Trash", then the bare path "Trash".
-   */
-  private async resolveTrashPath(): Promise<string> {
-    try {
-      const folders = await this.getFolders();
-      const byUse = folders.find(f => f.specialUse === '\\Trash');
-      if (byUse) return byUse.path;
-      const byName = folders.find(f => f.path.toLowerCase() === 'trash');
-      if (byName) return byName.path;
-    } catch {
-      logger.warn('Could not resolve Trash from the folder list; defaulting to "Trash"', 'IMAPService');
-    }
-    return 'Trash';
-  }
-
-  /** True if `folder` is the Trash mailbox — a delete there is a no-op, because
-   *  we never permanently delete (EXPUNGE) mail. */
-  private isTrashFolder(folder: string, trashPath: string): boolean {
-    return folder === trashPath || folder.toLowerCase() === 'trash';
-  }
-
   /** True if two folder paths refer to the same mailbox. Moving from/to the
    *  identical location is a no-op — and critically, the "All Mail" union
    *  (which holds every message from every folder) "accepts" such a move
@@ -2789,99 +2722,6 @@ export class SimpleIMAPService {
    *  resolving a message's folder — otherwise it masks the real location. */
   private isAllMailFolder(f: { path?: string; specialUse?: string | null }): boolean {
     return f.specialUse === "\\All" || (f.path ?? "").trim() === "All Mail";
-  }
-
-  /**
-   * Delete an email — implemented as a MOVE TO TRASH, never an EXPUNGE. Mail is
-   * always recoverable from Trash (and Proton purges Trash on its own schedule);
-   * mailpouch never directly/permanently deletes a message. An email already in
-   * Trash is left in place (the delete is a no-op success).
-   */
-  async deleteEmail(emailId: string, sourceFolder?: string): Promise<boolean> {
-    this.validateEmailId(emailId);
-    if (sourceFolder !== undefined) this.validateFolderName(sourceFolder);
-    return tracer.span('imap.deleteEmail', { emailId, sourceFolder }, async () => {
-    logger.debug('Deleting email (move to Trash)', 'IMAPService', { emailId, sourceFolder });
-
-    if (!this.client || !this.isConnected) {
-      logger.warn('IMAP not connected', 'IMAPService');
-      throw this.mutationConnectionUnavailable();
-    }
-
-    const trash = await this.resolveTrashPath();
-
-    let folder: string;
-    if (sourceFolder) {
-      folder = sourceFolder;
-    } else {
-      const email = await this.getEmailById(emailId);
-      if (!email) {
-        throw new Error(`Email ${emailId} not found`);
-      }
-      folder = email.folder;
-    }
-
-    if (this.isTrashFolder(folder, trash)) {
-      logger.info(`Email ${emailId} is already in Trash (${folder}); delete is a no-op — mail is never permanently deleted`, 'IMAPService');
-      return true;
-    }
-
-    // MOVE to Trash (verified-landing via moveEmail) instead of EXPUNGE.
-    return this.moveEmail(emailId, trash, folder);
-    }); // end tracer.span('imap.deleteEmail')
-  }
-
-  /**
-   * Delete many emails — implemented as a MOVE TO TRASH per source folder, never
-   * an EXPUNGE. Mail is always recoverable from Trash; mailpouch never directly/
-   * permanently deletes. Messages already in Trash are counted as success no-ops.
-   *
-   * @param sourceFolder When provided, all UIDs are assumed to live in this
-   *   folder; cache lookup is skipped. Strongly recommended whenever the UIDs
-   *   came from anything other than INBOX. Move-to-Trash is verified-landing
-   *   (via bulkMoveEmails) so a union-mailbox no-op is reported as failure.
-   */
-  async bulkDeleteEmails(emailIds: string[], sourceFolder?: string): Promise<{ success: number; failed: number; errors: string[] }> {
-    if (sourceFolder !== undefined) this.validateFolderName(sourceFolder);
-    const tags: SpanTags = { count: emailIds.length, sourceFolder };
-    return tracer.span('imap.bulkDeleteEmails', tags, async () => {
-    logger.debug('Bulk deleting emails', 'IMAPService', { count: emailIds.length, sourceFolder });
-
-    if (!this.client || !this.isConnected) {
-      logger.warn('IMAP not connected', 'IMAPService');
-      throw new Error('IMAP client not connected');
-    }
-
-    const results = {
-      success: 0,
-      failed: 0,
-      errors: [] as string[]
-    };
-
-    const emailsByFolder2 = await this.groupEmailsByFolder(emailIds, sourceFolder, results);
-
-    const trash = await this.resolveTrashPath();
-
-    for (const [folder, ids] of emailsByFolder2.entries()) {
-      // Already in Trash → deletion is a no-op; we never permanently delete.
-      if (this.isTrashFolder(folder, trash)) {
-        for (let i = 0; i < ids.length; i++) results.success++;
-        continue;
-      }
-      // Delete = move to Trash, with verified landing (so a union-mailbox no-op
-      // is an honest failure, not a silent success). Per-folder so each group's
-      // UIDs resolve correctly.
-      const moved = await this.bulkMoveEmails(ids, trash, folder);
-      results.success += moved.success;
-      results.failed += moved.failed;
-      results.errors.push(...moved.errors);
-    }
-
-    tags.successCount = results.success;
-    tags.failCount = results.failed;
-    logger.info(`Bulk delete completed: ${results.success} succeeded, ${results.failed} failed`, 'IMAPService');
-    return results;
-    }); // end tracer.span('imap.bulkDeleteEmails')
   }
 
   /** Shared batched IMAP flag mutation used by read and star operations. */
@@ -2912,7 +2752,7 @@ export class SimpleIMAPService {
       for (const [folder, ids] of grouped.entries()) {
         const lock = await this.client.getMailboxLock(folder);
         try {
-          assertMailboxIdentity(folder, ids, this.client.mailbox);
+          assertScopedMailbox(folder, ids, this.client.mailbox);
           let existing: Set<string>;
           try {
             existing = await this.findExistingUidsInLockedFolder(ids);
@@ -2935,7 +2775,7 @@ export class SimpleIMAPService {
 
           await this.chunkedBatchOp({
             present,
-            beforeMutation: () => assertMailboxIdentity(folder, ids, this.client!.mailbox),
+            beforeMutation: () => assertScopedMailbox(folder, ids, this.client!.mailbox),
             perChunk: (uidSet) => options.value
               ? this.client!.messageFlagsAdd(uidSet, [options.flag], { uid: true })
               : this.client!.messageFlagsRemove(uidSet, [options.flag], { uid: true }),
@@ -3020,7 +2860,7 @@ export class SimpleIMAPService {
     for (const [folder, ids] of grouped.entries()) {
       const lock = await this.client.getMailboxLock(folder);
       try {
-        assertMailboxIdentity(folder, ids, this.client.mailbox);
+        assertScopedMailbox(folder, ids, this.client.mailbox);
         let existing: Set<string>;
         try {
           existing = await this.findExistingUidsInLockedFolder(ids);
@@ -3053,7 +2893,7 @@ export class SimpleIMAPService {
         let uidplus = false;
         await this.chunkedBatchOp({
           present,
-          beforeMutation: () => assertMailboxIdentity(folder, ids, this.client!.mailbox),
+          beforeMutation: () => assertScopedMailbox(folder, ids, this.client!.mailbox),
           perChunk: async (uidSet) => { uidplus = this.recordRelocatedUids(await this.client!.messageCopy(uidSet, targetFolder, { uid: true }), relocated) || uidplus; },
           perUid: async (id) => { uidplus = this.recordRelocatedUids(await this.client!.messageCopy(id, targetFolder, { uid: true }), relocated) || uidplus; },
           onSuccess: (id) => { accepted.push(id); },
@@ -3112,8 +2952,7 @@ export class SimpleIMAPService {
 
     const lock = await this.client.getMailboxLock(folder);
     try {
-      assertE2EUidPlusCapability(this.client.capabilities);
-      assertMailboxIdentity(folder, validIds, this.client.mailbox);
+      assertScopedMailbox(folder, validIds, this.client.mailbox);
       let existing: Set<string>;
       try {
         existing = await this.findExistingUidsInLockedFolder(validIds);
@@ -3143,8 +2982,7 @@ export class SimpleIMAPService {
         await this.chunkedBatchOp({
           present,
           beforeMutation: () => {
-            assertE2EUidPlusCapability(this.client!.capabilities);
-            assertMailboxIdentity(folder, validIds, this.client!.mailbox);
+            assertScopedMailbox(folder, validIds, this.client!.mailbox);
           },
           perChunk: (uidSet) => this.expungeUids(uidSet),
           perUid: async (id) => {
@@ -3160,8 +2998,7 @@ export class SimpleIMAPService {
           finalize: async () => {
             for (const uidSet of chunkUidsForWire(flaggedForExpunge)) {
               await runMailboxMutation(this, async () => {
-                assertE2EUidPlusCapability(this.client!.capabilities);
-                assertMailboxIdentity(folder, validIds, this.client!.mailbox);
+                assertScopedMailbox(folder, validIds, this.client!.mailbox);
                 requireImapOk(await this.client!.messageDelete(uidSet, { uid: true }), 'EXPUNGE');
               });
             }
@@ -3175,59 +3012,6 @@ export class SimpleIMAPService {
     logger.info(`Bulk delete-from-folder completed: ${results.success}/${results.failed}`, 'IMAPService');
     return results;
     }); // end tracer.span('imap.bulkDeleteFromFolder')
-  }
-
-  /**
-   * Permanently empty the Trash mailbox (the ONE sanctioned permanent-delete
-   * path). EXPUNGEs every message in Trash and ONLY Trash — the target is the
-   * server-resolved `\Trash` mailbox (localised names like `Papelera` included),
-   * never a caller-supplied folder, so this can't be pointed at live mail. Gated
-   * by `{ confirmed: true }` at the tool layer. Mail purged here is unrecoverable
-   * by design — everywhere else, delete still means move-to-Trash.
-   */
-  async emptyTrash(): Promise<{ deleted: number }> {
-    if (!this.client || !this.isConnected) throw new Error('IMAP client not connected');
-    return tracer.span('imap.emptyTrash', {}, async () => {
-    const trash = await this.resolveTrashPath();
-    logger.debug(`Emptying Trash (${trash})`, 'IMAPService');
-
-    const lock = await this.client!.getMailboxLock(trash);
-    try {
-      assertE2EUidPlusCapability(this.client!.capabilities);
-      this.checkAndUpdateUidValidity(trash);
-
-      // Short-circuit an already-empty Trash: Bridge errors on a FETCH/SEARCH
-      // against a zero-message mailbox (the empty-mailbox quirk).
-      const mailbox = this.client!.mailbox;
-      const total = (mailbox && typeof mailbox !== 'boolean' ? mailbox.exists : 0) || 0;
-      if (total === 0) {
-        logger.info('Trash already empty — nothing to purge', 'IMAPService');
-        return { deleted: 0 };
-      }
-
-      const uids = await this.client!.search({ all: true }, { uid: true });
-      if (!uids || uids.length === 0) return { deleted: 0 };
-
-      const uidStrings = uids.map(String);
-      assertMailboxIdentity(trash, uidStrings, this.client!.mailbox);
-
-      // messageDelete flags \Deleted + EXPUNGEs; chunk the UID set so a large
-      // Trash can't blow the IMAP command-line length.
-      for (const uidSet of chunkUidsForWire(uidStrings)) {
-        await runMailboxMutation(this, async () => {
-          assertE2EUidPlusCapability(this.client!.capabilities);
-          assertMailboxIdentity(trash, uidStrings, this.client!.mailbox);
-          await this.expungeUids(uidSet);
-        });
-      }
-      for (const uid of uids) this.evictCacheEntry(`${trash}:${uid}`);
-      this.clearFolderCache(); // Trash count is now 0 → next get_folders refetches
-      logger.info(`Trash emptied: ${uids.length} message(s) permanently deleted`, 'IMAPService');
-      return { deleted: uids.length };
-    } finally {
-      lock.release();
-    }
-    }); // end tracer.span('imap.emptyTrash')
   }
 
   /**
@@ -3359,48 +3143,6 @@ export class SimpleIMAPService {
   }
 
   /**
-   * Delete a folder (must be empty)
-   */
-  async deleteFolder(folderName: string): Promise<boolean> {
-    this.validateFolderName(folderName);
-    return tracer.span('imap.deleteFolder', { folderName }, async () => {
-    if (!this.isConnected || !this.client) {
-      throw new Error('IMAP client not connected');
-    }
-
-    // Prevent deletion of system folders (IMAP-014: trim+casefold the input and
-    // also resolve special-use so a localised/whitespace-padded path can't slip
-    // a destructive op past a literal English-name check).
-    if (await this.isProtectedFolder(folderName)) {
-      throw new Error(`Cannot delete protected folder: ${folderName}`);
-    }
-
-    try {
-      logger.debug(`Deleting folder: ${folderName}`, 'IMAPService');
-
-      await runMailboxMutation(this, () => this.client!.mailboxDelete(folderName));
-
-      // Clear folder cache to refresh (also resets TTL so next getFolders() re-fetches)
-      this.clearFolderCache();
-
-      logger.info(`Folder deleted: ${folderName}`, 'IMAPService');
-      return true;
-    } catch (error: unknown) {
-      if (error instanceof MailboxMutationDeadlineError) throw error;
-      const rt = (error as { responseText?: string }).responseText;
-      if (rt?.includes('NONEXISTENT')) {
-        throw new Error(`Folder '${folderName}' does not exist`);
-      }
-      if (rt?.includes('HASCHILDREN') || rt?.includes('not empty')) {
-        throw new Error(`Folder '${folderName}' is not empty. Move or delete emails first.`);
-      }
-      logger.error('Failed to delete folder', 'IMAPService', error);
-      throw error;
-    }
-    }); // end tracer.span('imap.deleteFolder')
-  }
-
-  /**
    * Rename a folder
    */
   async renameFolder(oldName: string, newName: string): Promise<boolean> {
@@ -3461,7 +3203,7 @@ export class SimpleIMAPService {
   // never leave two loops racing on idleClient.
   private _idleGen: number = 0;
   /** Set when the IDLE loop STOPS itself due to a login/credential failure, so
-   *  the UI and logs can surface it. It is deliberately NOT retried (retrying a
+   *  the logs can surface it. It is deliberately NOT retried (retrying a
    *  bad password just locks the account out). Cleared on a successful connect
    *  or when startIdle() is called again (e.g. after credentials are updated). */
   public idleAuthFailure: { message: string; at: Date } | null = null;
@@ -3497,7 +3239,7 @@ export class SimpleIMAPService {
     // refuse to bring up the IDLE socket downgraded.
     const isLocalhost = cfg.host === 'localhost' || cfg.host === '127.0.0.1' || cfg.host === '::1';
     const allowInsecure = cfg.allowInsecureBridge
-      || process.env.MAILPOUCH_INSECURE_BRIDGE === '1';
+      || option("INSECURE_BRIDGE") === '1';
     // Same TLS decision as connect(), but IDLE ABORTS (rather than throwing)
     // when a secure config can't be built — it must never silently downgrade.
     let tlsOptions: Record<string, unknown> | undefined;
@@ -3551,7 +3293,8 @@ export class SimpleIMAPService {
         this.idleClient = new ImapFlow({
           host: cfg.host,
           port: cfg.port,
-          secure: cfg.secure !== undefined ? cfg.secure : !isLocalhost,
+          secure: cfg.secure ?? !isLocalhost,
+          doSTARTTLS: !(cfg.secure ?? !isLocalhost),
           auth: cfg.username && cfg.password ? { user: cfg.username, pass: cfg.password } : undefined,
           logger: false,
           tls: tlsOptions,
@@ -3562,7 +3305,7 @@ export class SimpleIMAPService {
         // 'error' listener throws synchronously → uncaughtException →
         // gracefulShutdown → the whole process exits. IDLE sockets to a local
         // Bridge reset routinely (Bridge sleep/restart/session caps), so this
-        // was a recurring "mailpouch keeps crashing". The reconnect loop below
+        // was a recurring "protonmail-mcp keeps crashing". The reconnect loop below
         // already recovers from drops via try/catch + backoff; these listeners
         // exist only so the async socket error is handled instead of thrown.
         this.idleClient.on('error', (err) => {
@@ -3622,7 +3365,7 @@ export class SimpleIMAPService {
           this.idleActive = false;
           logger.error(
             `IMAP login failed — ${cls.message} Halting reconnect attempts to avoid locking the account out. ` +
-            `Fix the Bridge password in Settings → Connection, then restart the server (or relaunch from your MCP client) to retry.`,
+            `Run setup-bridge again with the current Bridge password and restart protonmail-mcp.`,
             'IMAPService',
             err,
           );
@@ -3661,7 +3404,7 @@ export class SimpleIMAPService {
 
   /**
    * Flush the OLD credentials from every live IMAP client and reconnect with
-   * the NEW password — so a Settings → Connection save takes effect WITHOUT a
+   * the NEW password — so a credentials change takes effect WITHOUT a
    * restart. Tears down the main + IDLE clients (both authed with the stale
    * password), updates the stored connection config, clears the auth-failure
    * stop so tools no longer fast-fail, then reconnects and restarts IDLE.

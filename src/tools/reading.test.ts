@@ -124,8 +124,7 @@ describe("reading folder provenance", () => {
       filename: "proposal.pdf",
       contentType: "application/pdf",
       size: 3,
-      content: "cGRm",
-      encoding: "base64",
+      content: Buffer.from("pdf"),
     });
     const ctx = makeCtx({
       args: { email_id: "42", folder: "INBOX", attachment_index: 0 },
@@ -158,8 +157,7 @@ describe("reading folder provenance", () => {
       filename: "proposal.pdf",
       contentType: "application/pdf",
       size: 3,
-      content: "cGRm",
-      encoding: "base64",
+      content: Buffer.from("pdf"),
     });
     const ctx = makeCtx({
       args: { email_id: "42", attachment_index: 0 },
@@ -258,32 +256,4 @@ describe("reading folder provenance", () => {
     expect(searchEmails.mock.calls.map(([options]) => options.folder)).toEqual(["INBOX", "Sent"]);
   });
 
-  it.each([
-    ["extract_action_items", { email_id: "42" }],
-    ["extract_meeting", { email_id: "42" }],
-  ] as const)("requires folder provenance for %s", async (tool, args) => {
-    const getEmailById = vi.fn();
-    const ctx = makeCtx({
-      args,
-      allowedFolders: ["INBOX"],
-      imapService: { getEmailById },
-    });
-
-    await expect(handlers[tool](ctx)).rejects.toThrow(/requires a folder/i);
-    expect(getEmailById).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["extract_action_items", { email_id: "42", folder: "INBOX" }],
-    ["extract_meeting", { email_id: "42", folder: "INBOX" }],
-  ] as const)("rejects an excluded resolved email for %s", async (tool, args) => {
-    const getEmailById = vi.fn().mockResolvedValue(email({ folder: "Archive" }));
-    const ctx = makeCtx({
-      args,
-      allowedFolders: ["INBOX"],
-      imapService: { getEmailById },
-    });
-
-    await expect(handlers[tool](ctx)).rejects.toThrow(/resolved email.*outside/i);
-  });
 });

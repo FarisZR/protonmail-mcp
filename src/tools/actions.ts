@@ -160,7 +160,7 @@ export const defs: ToolDef[] = [
       type: "object",
       properties: {
         emailId: { type: "string" },
-        confirmed: { type: "boolean", description: "Must be true to execute. See requireDestructiveConfirm." },
+        confirmed: { type: "boolean", description: "Set true only after explicit user confirmation." },
         sourceFolder: SOURCE_FOLDER_SCHEMA,
       },
       required: ["emailId"],
@@ -177,7 +177,7 @@ export const defs: ToolDef[] = [
       type: "object",
       properties: {
         emailId: { type: "string" },
-        confirmed: { type: "boolean", description: "Must be true to execute. See requireDestructiveConfirm." },
+        confirmed: { type: "boolean", description: "Set true only after explicit user confirmation." },
         sourceFolder: SOURCE_FOLDER_SCHEMA,
       },
       required: ["emailId"],
@@ -333,7 +333,7 @@ export const defs: ToolDef[] = [
 
 export const handlers: Record<string, ToolHandler> = {
   mark_email_read: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const merEmailId = requireNumericEmailId(args.emailId);
     if (args.isRead !== undefined && typeof args.isRead !== "boolean") {
       throw new McpError(ErrorCode.InvalidParams, "'isRead' must be a boolean when provided.");
@@ -341,12 +341,11 @@ export const handlers: Record<string, ToolHandler> = {
     const isRead = args.isRead !== undefined ? (args.isRead as boolean) : true;
     const merSourceFolder = optionalSourceFolder(args.sourceFolder);
     await imapService.markEmailRead(merEmailId, isRead, merSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   star_email: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const seEmailId = requireNumericEmailId(args.emailId);
     if (args.isStarred !== undefined && typeof args.isStarred !== "boolean") {
       throw new McpError(ErrorCode.InvalidParams, "'isStarred' must be a boolean when provided.");
@@ -354,12 +353,11 @@ export const handlers: Record<string, ToolHandler> = {
     const isStarred = args.isStarred !== undefined ? (args.isStarred as boolean) : true;
     const seSourceFolder = optionalSourceFolder(args.sourceFolder);
     await imapService.starEmail(seEmailId, isStarred, seSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   mark_answered: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const maEmailId = requireNumericEmailId(args.emailId);
     if (args.answered !== undefined && typeof args.answered !== "boolean") {
       throw new McpError(ErrorCode.InvalidParams, "'answered' must be a boolean when provided.");
@@ -367,12 +365,11 @@ export const handlers: Record<string, ToolHandler> = {
     const answered = args.answered !== undefined ? (args.answered as boolean) : true;
     const maSourceFolder = optionalSourceFolder(args.sourceFolder);
     await imapService.setFlag(maEmailId, "\\Answered", answered, maSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   mark_forwarded: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const mfEmailId = requireNumericEmailId(args.emailId);
     if (args.forwarded !== undefined && typeof args.forwarded !== "boolean") {
       throw new McpError(ErrorCode.InvalidParams, "'forwarded' must be a boolean when provided.");
@@ -381,50 +378,45 @@ export const handlers: Record<string, ToolHandler> = {
     const mfSourceFolder = optionalSourceFolder(args.sourceFolder);
     // $Forwarded is the keyword the forward tool writes and the readers honour.
     await imapService.setFlag(mfEmailId, "$Forwarded", forwarded, mfSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   move_email: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const mvEmailId = requireNumericEmailId(args.emailId);
     const mvValidErr = validateTargetFolder(args.targetFolder);
     if (mvValidErr) throw new McpError(ErrorCode.InvalidParams, mvValidErr);
     const mvSourceFolder = optionalSourceFolder(args.sourceFolder);
     await imapService.moveEmail(mvEmailId, args.targetFolder as string, mvSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   archive_email: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const aeEmailId = requireNumericEmailId(args.emailId);
     const aeSourceFolder = optionalSourceFolder(args.sourceFolder);
     await imapService.moveEmail(aeEmailId, "Archive", aeSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   move_to_trash: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const mttEmailId = requireNumericEmailId(args.emailId);
     const mttSourceFolder = optionalSourceFolder(args.sourceFolder);
     await imapService.moveEmail(mttEmailId, "Trash", mttSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   move_to_spam: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const mtsEmailId = requireNumericEmailId(args.emailId);
     const mtsSourceFolder = optionalSourceFolder(args.sourceFolder);
     await imapService.moveEmail(mtsEmailId, "Spam", mtsSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   move_to_folder: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const mtfEmailId = requireNumericEmailId(args.emailId);
     if (typeof args.folder !== "string" || args.folder.trim() === "") {
       throw new McpError(ErrorCode.InvalidParams, "folder must be a non-empty string.");
@@ -448,12 +440,11 @@ export const handlers: Record<string, ToolHandler> = {
     const target = /^(Folders|Labels)\//.test(folderName) ? folderName : `Folders/${folderName}`;
     const mtfSourceFolder = optionalSourceFolder(args.sourceFolder);
     await imapService.moveEmail(mtfEmailId, target, mtfSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   bulk_mark_read: async (ctx) => {
-    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS, invalidateAnalytics } = ctx;
+    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS } = ctx;
     const bmrEmailIds = requireNumericEmailIds(args.emailIds, MAX_BULK_IDS);
     if (args.isRead !== undefined && typeof args.isRead !== "boolean") {
       throw new McpError(ErrorCode.InvalidParams, "'isRead' must be a boolean when provided.");
@@ -462,12 +453,11 @@ export const handlers: Record<string, ToolHandler> = {
     const bmrSourceFolder = optionalSourceFolder(args.sourceFolder);
     const bmrResults = await imapService.bulkMarkRead(bmrEmailIds, bmrIsRead, bmrSourceFolder);
     await sendProgress(bmrEmailIds.length, bmrEmailIds.length, `Marked ${bmrResults.success} of ${bmrEmailIds.length} (${bmrResults.failed} failed)`);
-    invalidateAnalytics();
     return bulkOk(bmrResults);
   },
 
   bulk_star: async (ctx) => {
-    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS, invalidateAnalytics } = ctx;
+    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS } = ctx;
     const bsEmailIds = requireNumericEmailIds(args.emailIds, MAX_BULK_IDS);
     if (args.isStarred !== undefined && typeof args.isStarred !== "boolean") {
       throw new McpError(ErrorCode.InvalidParams, "'isStarred' must be a boolean when provided.");
@@ -476,12 +466,11 @@ export const handlers: Record<string, ToolHandler> = {
     const bsSourceFolder = optionalSourceFolder(args.sourceFolder);
     const bsResults = await imapService.bulkStar(bsEmailIds, bsIsStarred, bsSourceFolder);
     await sendProgress(bsEmailIds.length, bsEmailIds.length, `Starred ${bsResults.success} of ${bsEmailIds.length} (${bsResults.failed} failed)`);
-    invalidateAnalytics();
     return bulkOk(bsResults);
   },
 
   bulk_move_emails: async (ctx) => {
-    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS, invalidateAnalytics } = ctx;
+    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS } = ctx;
     const bmValidErr = validateTargetFolder(args.targetFolder);
     if (bmValidErr) throw new McpError(ErrorCode.InvalidParams, bmValidErr);
     const emailIds = requireNumericEmailIds(args.emailIds, MAX_BULK_IDS);
@@ -490,12 +479,11 @@ export const handlers: Record<string, ToolHandler> = {
 
     const results = await imapService.bulkMoveEmails(emailIds, targetFolder, bmSourceFolder);
     await sendProgress(emailIds.length, emailIds.length, `Moved ${results.success} of ${emailIds.length} to ${targetFolder} (${results.failed} failed)`);
-    invalidateAnalytics();
     return bulkOk(results);
   },
 
   move_to_label: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const mtlEmailId = requireNumericEmailId(args.emailId);
     if (!args.label || typeof args.label !== "string") {
       throw new McpError(ErrorCode.InvalidParams, "'label' is required and must be a string.");
@@ -508,12 +496,11 @@ export const handlers: Record<string, ToolHandler> = {
     // a nonexistent Labels/<name>, which Proton Bridge can silently no-op.
     await imapService.ensureFolderExists(`Labels/${label}`);
     await imapService.copyEmailToFolder(mtlEmailId, `Labels/${label}`, mtlSourceFolder);
-    invalidateAnalytics();
     return actionOk();
   },
 
   bulk_move_to_label: async (ctx) => {
-    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS, invalidateAnalytics } = ctx;
+    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS } = ctx;
     const emailIds = requireNumericEmailIds(args.emailIds, MAX_BULK_IDS);
     if (!args.label || typeof args.label !== "string") {
       throw new McpError(ErrorCode.InvalidParams, "'label' is required and must be a string.");
@@ -529,12 +516,11 @@ export const handlers: Record<string, ToolHandler> = {
     await imapService.ensureFolderExists(labelFolder);
     const results = await imapService.bulkCopyToFolder(emailIds, labelFolder, bmlSourceFolder);
     await sendProgress(emailIds.length, emailIds.length, `Labeled ${results.success} of ${emailIds.length} (${results.failed} failed)`);
-    invalidateAnalytics();
     return bulkOk(results);
   },
 
   remove_label: async (ctx) => {
-    const { args, imapService, actionOk, invalidateAnalytics } = ctx;
+    const { args, imapService, actionOk } = ctx;
     const rlEmailId = requireNumericEmailId(args.emailId);
     if (!args.label || typeof args.label !== "string") {
       throw new McpError(ErrorCode.InvalidParams, "'label' is required and must be a string.");
@@ -543,12 +529,11 @@ export const handlers: Record<string, ToolHandler> = {
     const rlLabelValidErr = validateLabelName(rlLabel);
     if (rlLabelValidErr) throw new McpError(ErrorCode.InvalidParams, rlLabelValidErr);
     await imapService.deleteFromFolder(rlEmailId, `Labels/${rlLabel}`);
-    invalidateAnalytics();
     return actionOk();
   },
 
   bulk_remove_label: async (ctx) => {
-    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS, invalidateAnalytics } = ctx;
+    const { args, imapService, bulkOk, sendProgress, MAX_BULK_IDS } = ctx;
     const brlEmailIds = requireNumericEmailIds(args.emailIds, MAX_BULK_IDS);
     if (!args.label || typeof args.label !== "string") {
       throw new McpError(ErrorCode.InvalidParams, "'label' is required and must be a string.");
@@ -560,7 +545,6 @@ export const handlers: Record<string, ToolHandler> = {
 
     const brlResults = await imapService.bulkDeleteFromFolder(brlEmailIds, brlLabelFolder);
     await sendProgress(brlEmailIds.length, brlEmailIds.length, `Unlabeled ${brlResults.success} of ${brlEmailIds.length} (${brlResults.failed} failed)`);
-    invalidateAnalytics();
     return bulkOk(brlResults);
   },
 };

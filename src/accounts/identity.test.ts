@@ -5,8 +5,8 @@ import type { AccountSpec } from "./types.js";
 function account(overrides: Partial<AccountSpec> = {}): AccountSpec {
   return {
     id: "acct-a",
-    name: "Mailbox A",
-    providerType: "imap",
+    bridgeCertPath: "/tmp/original.pem",
+    providerType: "proton-bridge",
     smtpHost: "smtp.example.test",
     smtpPort: 587,
     imapHost: "imap.example.test",
@@ -19,9 +19,9 @@ function account(overrides: Partial<AccountSpec> = {}): AccountSpec {
 }
 
 describe("account identity fingerprint", () => {
-  it("is stable across display, password, and TLS-certificate maintenance edits", () => {
+  it("is stable across password, and TLS-certificate maintenance edits", () => {
     const original = account();
-    const maintained = account({ name: "Renamed", password: "rotated", bridgeCertPath: "/tmp/bridge.pem" });
+    const maintained = account({ password: "rotated", bridgeCertPath: "/tmp/bridge.pem" });
     expect(accountIdentityFingerprint(maintained)).toBe(accountIdentityFingerprint(original));
     expect(hasMaterialAccountIdentityChange(original, maintained)).toBe(false);
   });

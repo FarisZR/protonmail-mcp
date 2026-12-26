@@ -6,12 +6,12 @@ import { OutgoingLabelQueue } from "./outgoing-labels.js";
 import { logger } from "../utils/logger.js";
 import type { SimpleIMAPService } from "./simple-imap-service.js";
 
-const id = "<12345678-abcd@mailpouch.local>";
+const id = "<12345678-abcd@protonmail-mcp.local>";
 const folder = "Labels/AI-Accessible";
 let dir: string;
 let path: string;
 let queues: OutgoingLabelQueue[];
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "mailpouch-labels-")); path = join(dir, "queue.json"); queues = []; });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "protonmail-mcp-labels-")); path = join(dir, "queue.json"); queues = []; });
 afterEach(() => { vi.restoreAllMocks(); queues.forEach(q => q.stop()); rmSync(dir, { recursive: true, force: true }); });
 function setup(label: unknown = "AI-Accessible") {
   const copies: string[][] = [];
@@ -45,7 +45,7 @@ describe("durable outgoing labels", () => {
     expect(imap.copyEmailToFolder).toHaveBeenCalledWith("3", folder, "Brouillons");
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual([]);
 
-    const other = "<87654321-abcd@mailpouch.local>";
+    const other = "<87654321-abcd@protonmail-mcp.local>";
     mailboxes.set(folder, []);
     await queue.prepare(other, folder, "drafts");
     mailboxes.set("Envoyés", [{ id: "9", messageId: other }]);
@@ -127,7 +127,7 @@ describe("durable outgoing labels", () => {
 describe("outgoing job isolation and age limit", () => {
   it("finishes later jobs in the same tick before rethrowing the first job failure", async () => {
     const { queue, mailboxes, imap } = setup();
-    const nextId = "<abcdefab-1234@mailpouch.local>";
+    const nextId = "<abcdefab-1234@protonmail-mcp.local>";
     await queue.prepare(id, folder);
     await queue.prepare(nextId, folder);
     mailboxes.set("Envoyés", [{ id: "8", messageId: id }, { id: "9", messageId: nextId }]);
@@ -174,7 +174,7 @@ describe("outgoing job isolation and age limit", () => {
   it("does not count retained attention records against active send capacity", async () => {
     const { queue } = setup();
     writeFileSync(path, JSON.stringify(Array.from({ length: 10_000 }, (_, i) => ({
-      messageId: `<${i.toString(16)}@mailpouch.local>`, folder, createdAt: 0, needsAttentionAt: 1,
+      messageId: `<${i.toString(16)}@protonmail-mcp.local>`, folder, createdAt: 0, needsAttentionAt: 1,
     }))));
     await expect(queue.prepare(id, folder)).resolves.toBe(true);
     expect(JSON.parse(readFileSync(path, "utf8"))).toHaveLength(10_001);

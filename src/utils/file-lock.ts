@@ -1,6 +1,6 @@
 /**
  * Ownership-aware cross-process lock for synchronous JSON read/modify/write
- * stores (grants, service accounts, and pending escalations).
+ * stores shared by the daemon and operator CLI.
  *
  * A lock directory contains an owner record with a PID and random token. We
  * reclaim only an owner whose process is conclusively gone; elapsed time is

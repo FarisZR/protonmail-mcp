@@ -20,7 +20,7 @@
  */
 
 import type { AgentGrant, GrantCheckResult } from "./types.js";
-import { canonicalToolName, TOOL_ALIASES, type ToolName, type PermissionPreset } from "../config/schema.js";
+import { type ToolName, type PermissionPreset } from "../config/schema.js";
 import { buildPermissions } from "../config/loader.js";
 import {
   grantHasExpired,
@@ -28,7 +28,6 @@ import {
   type AgentGrantStore,
   type AuthorizationGrantSnapshot,
 } from "./grant-store.js";
-import type { ServiceAccountStore } from "./service-account-store.js";
 import { isValidAgentToolHourlyCap } from "./grant-conditions.js";
 
 export interface GrantCheckContext {
@@ -63,7 +62,6 @@ export interface GrantCheckOptions {
 export class GrantManager {
   constructor(
     private readonly store: AgentGrantStore,
-    private readonly serviceAccounts?: ServiceAccountStore,
   ) {}
 
   /**
@@ -73,8 +71,7 @@ export class GrantManager {
    */
   check(ctx: GrantCheckContext, options: GrantCheckOptions = {}): GrantCheckResult {
     const reserveHourlyToolSlot = options.reserveHourlyToolSlot !== false;
-    const tool = canonicalToolName(ctx.tool) as ToolName;
-    const normalizedCtx: GrantCheckContext = tool === ctx.tool ? ctx : { ...ctx, tool };
+    const tool = ctx.tool as ToolName;
     const snapshot = options.snapshot ?? this.getAuthorizationSnapshot(ctx.clientId);
     if (snapshot.kind === "unavailable") {
       return { allowed: false, reason: "Grant records are unavailable; denied fail-closed." };
@@ -86,31 +83,15 @@ export class GrantManager {
 
     switch (grant.status) {
       case "pending":
-        return { allowed: false, reason: `Grant for '${grant.clientName}' is pending user approval. Open the settings UI to approve.` };
+        return { allowed: false, reason: `Grant for '${grant.clientName}' is pending user approval. Ask the operator to approve your client ID.` };
       case "revoked":
         return { allowed: false, reason: `Grant for '${grant.clientName}' was revoked at ${grant.revokedAt ?? "(unknown time)"}.` };
       case "expired":
-        return { allowed: false, reason: `Grant for '${grant.clientName}' expired. Reapprove in the settings UI.` };
+        return { allowed: false, reason: `Grant for '${grant.clientName}' expired. Ask the operator for a new grant.` };
     }
 
-    // A service-account grant is only valid while its credential record is
-    // still present. The normal revoke operation removes both records, but a
-    // crash or a separate process can leave an active grant behind after the
-    // credential was deleted. Never let that orphan become authorization.
-    // Interactive DCR grants have no marker and intentionally bypass this
-    // check: their absence from ServiceAccountStore is expected.
-    if (isServiceAccountGrant(grant)) {
-      if (!this.serviceAccounts) {
-        return { allowed: false, reason: "Service-account credentials are unavailable; denied fail-closed." };
-      }
-      const serviceSnapshot = this.serviceAccounts.getAuthorizationSnapshot(grant.clientId);
-      if (serviceSnapshot.kind === "unavailable") {
-        return { allowed: false, reason: "Service-account credentials are unavailable; denied fail-closed." };
-      }
-      if (serviceSnapshot.kind === "missing") {
-        return { allowed: false, reason: `Service-account credential for '${grant.clientName}' was revoked or is missing.` };
-      }
-    }
+    // Credentials from the old service-account flow are never accepted.
+    if (isServiceAccountGrant(grant)) return { allowed: false, reason: "Unsupported client." };
 
     // Status is "active" — check conditions.
     if (grantHasExpired(grant)) {
@@ -150,23 +131,19 @@ export class GrantManager {
     }
 
     // Tool override always wins, in either direction.
-    const overrides = grant.toolOverrides as Record<string, boolean | undefined> | undefined;
-    const legacyAlias = Object.entries(TOOL_ALIASES)
-      .find(([, canonical]) => canonical === tool)?.[0];
-    const legacyOverride = legacyAlias ? overrides?.[legacyAlias] : undefined;
-    const override = overrides?.[tool] ?? overrides?.[ctx.tool] ?? legacyOverride;
+    const override = grant.toolOverrides?.[tool];
     if (override === false) {
       return { allowed: false, reason: `Tool '${tool}' is explicitly denied for '${grant.clientName}'.` };
     }
     if (override === true) {
       // Override opens the tool but it still needs to exist in the global preset.
-      if (!this.globalAllows(normalizedCtx.globalPreset, tool)) {
+      if (!this.globalAllows(ctx.globalPreset, tool)) {
         return { allowed: false, reason: `Tool '${tool}' is disabled by the global preset; per-agent override cannot widen the server's ceiling.` };
       }
       return this.applyHourlyRateCap(
         grant,
         tool,
-        this.checkFolderCondition(grant, normalizedCtx, grant.preset),
+        this.checkFolderCondition(grant, ctx, grant.preset),
         reserveHourlyToolSlot,
       );
     }
@@ -187,14 +164,14 @@ export class GrantManager {
     // total order: send_only includes sending but omits analytics, while
     // read_only includes analytics but omits sending. Choosing either preset
     // by rank can therefore enable a tool absent from the other side.
-    if (!this.globalAllows(grant.preset, tool) || !this.globalAllows(normalizedCtx.globalPreset, tool)) {
+    if (!this.globalAllows(grant.preset, tool) || !this.globalAllows(ctx.globalPreset, tool)) {
       return { allowed: false, reason: `Tool '${tool}' is outside the grant/global preset intersection for '${grant.clientName}'.` };
     }
 
     return this.applyHourlyRateCap(
       grant,
       tool,
-      this.checkFolderCondition(grant, normalizedCtx, grant.preset),
+      this.checkFolderCondition(grant, ctx, grant.preset),
       reserveHourlyToolSlot,
     );
   }
@@ -244,32 +221,9 @@ export class GrantManager {
     return result;
   }
 
-  /**
-   * Return the cap configured for a canonical tool.  Normal settings saves
-   * only permit canonical keys, but legacy/manual grant files can contain an
-   * alias such as `bulk_delete`; resolve those keys too so aliases cannot get
-   * a separate budget.  A canonical key wins over legacy aliases.  If more
-   * than one legacy alias exists, use the strictest cap.
-   *
-   * `undefined` means no cap. `null` represents malformed persisted data and
-   * is denied by the caller rather than accidentally treated as unlimited.
-   */
-  private hourlyRateCapForTool(grant: AgentGrant, canonicalTool: ToolName): number | null | undefined {
-    const caps = grant.conditions?.maxCallsPerHourByTool as Record<string, unknown> | undefined;
-    if (!caps) return undefined;
-
-    if (Object.prototype.hasOwnProperty.call(caps, canonicalTool)) {
-      return normalizeHourlyCap(caps[canonicalTool]);
-    }
-
-    let legacyCap: number | undefined;
-    for (const [configuredTool, candidate] of Object.entries(caps)) {
-      if (canonicalToolName(configuredTool) !== canonicalTool) continue;
-      const normalized = normalizeHourlyCap(candidate);
-      if (normalized === null) return null;
-      if (legacyCap === undefined || normalized < legacyCap) legacyCap = normalized;
-    }
-    return legacyCap;
+  private hourlyRateCapForTool(grant: AgentGrant, tool: ToolName): number | null | undefined {
+    const cap = grant.conditions?.maxCallsPerHourByTool?.[tool];
+    return cap === undefined ? undefined : normalizeHourlyCap(cap);
   }
 
   private checkFolderCondition(grant: AgentGrant, ctx: GrantCheckContext, effective: PermissionPreset): GrantCheckResult {
@@ -306,24 +260,10 @@ export class GrantManager {
       return allowResolvedFolders(allow, resolution.folders, effective);
     }
 
-    // The explicit mutation matrix above owns source/destination semantics for
-    // known IMAP mutators. Keep the compatibility fallback separate from the
-    // direct-content matrix so a future non-mutating tool cannot silently
-    // inherit only one side of a move/label policy.
-    const folder = extractLegacyFolderArg(ctx.args);
-    if (!folder) {
-      // For folder-scoped tools, the absence of a recognized folder arg is
-      // suspicious: an attacker could tunnel folder intent through a
-      // non-standard arg name to escape the allowlist. Fail closed unless
-      // the tool is explicitly known to be folder-agnostic.
-      if (FOLDER_AGNOSTIC_TOOLS.has(ctx.tool)) return { allowed: true, effectivePreset: effective };
-      return { allowed: false, reason: `Tool '${ctx.tool}' has no recognized folder argument; the grant's folder allowlist requires a folder.` };
-    }
-    const lower = folder.toLowerCase();
-    if (!allow.some(a => a.toLowerCase() === lower)) {
-      return { allowed: false, reason: `Folder '${folder}' is outside the grant's allowlist (${allow.join(", ")}).` };
-    }
-    return { allowed: true, effectivePreset: effective };
+    // Metadata aggregates cover the whole mailbox. Never let a spurious
+    // folder argument satisfy a grant when the handler would ignore it.
+    if (ctx.tool === "send_email") return { allowed: true, effectivePreset: effective };
+    return { allowed: false, reason: "This grant's folder allowlist requires a folder." };
   }
 
   private globalAllows(preset: PermissionPreset, tool: string): boolean {
@@ -348,7 +288,7 @@ export class GrantManager {
 
   /**
    * Resolve the effective folder allowlist for a caller. Used by tools that
-   * return folder-bearing content (e.g., FTS snippets) and need to filter
+   * return folder-bearing content and need to filter
    * results to the caller's allowed folders independently of the per-call
    * `folder` arg check in {@link check}.
    *
@@ -356,7 +296,7 @@ export class GrantManager {
    *  - `undefined` when there is no grant, the grant has no folder restriction,
    *    or the grant's allowlist is an empty array. Caller should treat
    *    `undefined` as "no restriction — return all folders" to preserve
-   *    existing behavior for unscoped grants and stdio/local callers.
+   *    existing behavior for unscoped grants.
    *  - A non-empty `string[]` when the grant's `conditions.folderAllowlist`
    *    is set to a non-empty list. Caller should restrict results to those
    *    folders.
@@ -388,17 +328,12 @@ function normalizeHourlyCap(value: unknown): number | null {
  *   checked and wildcard expansion is denied for a restricted grant.
  * - by-ID/content tools require an explicit folder, preventing their IMAP
  *   fallback from searching arbitrary mailboxes.
- * - `fts_search` and the persisted-record tools named `handler-scoped` have
- *   an independently enforced handler-level allowlist; they remain explicit
- *   here so that exemption is reviewable rather than hidden in a broad set.
  */
 type DirectContentFolderScope =
   | { mode: "required"; field: string }
   | { mode: "default"; field: string; defaultFolder: string }
   | { mode: "search"; folderField: string; foldersField: string; defaultFolder: string }
-  | { mode: "label"; field: string; prefix: string }
-  | { mode: "output-filtered"; field: string }
-  | { mode: "handler-scoped" };
+  | { mode: "label"; field: string; prefix: string };
 
 type DirectContentFolderResolution =
   | { kind: "folders"; folders: string[] }
@@ -433,28 +368,12 @@ const DIRECT_CONTENT_FOLDER_SCOPES: Readonly<Record<string, DirectContentFolderS
   get_emails_by_label: { mode: "label", field: "label", prefix: "Labels/" },
   download_attachment: { mode: "required", field: "folder" },
   get_thread: { mode: "required", field: "folder" },
-  extract_action_items: { mode: "required", field: "folder" },
-  extract_meeting: { mode: "required", field: "folder" },
-  // Despite its maintenance-oriented name, sync_emails fetches and caches
-  // direct mailbox content. Its omitted-folder behavior is an INBOX read and
-  // must not escape a restricted grant through FOLDER_AGNOSTIC_TOOLS.
-  sync_emails: { mode: "default", field: "folder", defaultFolder: "INBOX" },
 
   // These send operations fetch an existing message before composing output.
   reply_to_email: { mode: "required", field: "folder" },
   forward_email: { mode: "required", field: "folder" },
-
-  // `fts_search` passes the final grant allowlist to FtsIndexService even
-  // when no per-call folder is supplied; an explicit folder still must be
-  // within that allowlist.
-  fts_search: { mode: "output-filtered", field: "folder" },
-
-  // These handlers independently filter persisted/fixed mailbox data with
-  // ctx.getCallerAllowedFolders() before reading it. Keep the trust boundary
-  // visible instead of treating them as broadly folder-agnostic.
-  list_proton_scheduled: { mode: "handler-scoped" },
-  remind_if_no_reply: { mode: "handler-scoped" },
 };
+
 
 /**
  * Folder provenance for every tool that mutates an IMAP mailbox.  Keep this
@@ -463,10 +382,7 @@ const DIRECT_CONTENT_FOLDER_SCOPES: Readonly<Record<string, DirectContentFolderS
  * several convenience tools derive their target from a label, a leaf name, or
  * a fixed special mailbox.
  *
- * Local scheduler/reminder records are intentionally absent. Their handlers
- * already fail closed for folder-restricted callers because those records lack
- * mailbox provenance. SMTP-only sends are likewise outside this IMAP mutation
- * surface.
+ * SMTP-only sends are outside this IMAP mutation surface.
  */
 const MAILBOX_MUTATION_FOLDER_SCOPES: Readonly<Record<string, MailboxMutationFolderScope>> = {
   // UID mutations: an omitted source makes the IMAP service search mailboxes,
@@ -506,22 +422,6 @@ const MAILBOX_MUTATION_FOLDER_SCOPES: Readonly<Record<string, MailboxMutationFol
     { mode: "field", field: "sourceFolder" },
     { mode: "fixed", folder: "Spam" },
   ],
-  // These tools resolve the physical special-use mailbox at runtime. On a
-  // localized account, `Trash` may be `Papelera` and `Drafts` may be
-  // `Brouillons`; accepting the English aliases here would authorize a path
-  // other than the operator's literal folder allowlist. Keep source provenance
-  // first so a missing/invalid source still fails for the correct reason, then
-  // deny the unresolved destination under any restricted grant.
-  delete_email: [
-    { mode: "field", field: "sourceFolder" },
-    { mode: "dynamic-special-use", specialUse: "Trash" },
-  ],
-  bulk_delete_emails: [
-    { mode: "field", field: "sourceFolder" },
-    { mode: "dynamic-special-use", specialUse: "Trash" },
-  ],
-  empty_trash: [{ mode: "dynamic-special-use", specialUse: "Trash" }],
-
   // Label operations derive the real IMAP mailbox from a label leaf.
   move_to_label: [
     { mode: "field", field: "sourceFolder" },
@@ -536,7 +436,6 @@ const MAILBOX_MUTATION_FOLDER_SCOPES: Readonly<Record<string, MailboxMutationFol
 
   // Folder administration operates on the exact requested path(s).
   create_folder: [{ mode: "field", field: "folderName" }],
-  delete_folder: [{ mode: "field", field: "folderName" }],
   rename_folder: [
     { mode: "field", field: "oldName" },
     { mode: "field", field: "newName" },
@@ -576,16 +475,6 @@ function resolveDirectContentFolders(
         ? { kind: "folders", folders: [`${scope.prefix}${label}`] }
         : { kind: "missing", reason: `'${scope.field}' must identify the label folder.` };
     }
-    case "output-filtered": {
-      const raw = args?.[scope.field];
-      if (raw === undefined || raw === null) return { kind: "folders", folders: [] };
-      const folder = readFolder(raw);
-      return folder
-        ? { kind: "folders", folders: [folder] }
-        : { kind: "missing", reason: `'${scope.field}' must be a non-empty folder path when provided.` };
-    }
-    case "handler-scoped":
-      return { kind: "folders", folders: [] };
   }
 }
 
@@ -728,42 +617,3 @@ function readFolder(value: unknown): string | undefined {
 function readNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
-
-/**
- * Legacy compatibility fallback for non-direct-content tools. It deliberately
- * preserves the historical first-folder behavior for mailbox mutations until
- * SEC-FOLDER-MULTI-001 defines whether their source, destination, or both are
- * constrained. New direct-content tools must be added to the matrix above.
- */
-function extractLegacyFolderArg(args: Record<string, unknown> | undefined): string | undefined {
-  if (!args) return undefined;
-  for (const k of ["folder", "mailbox", "targetFolder", "folderName", "target_folder", "sourceFolder", "source_folder"]) {
-    const v = args[k];
-    if (typeof v === "string" && v.trim()) return v.trim();
-  }
-  return undefined;
-}
-
-/**
- * Tools outside the direct-content matrix that legitimately have no call-level
- * folder argument. They either expose aggregate/non-mail data, or enforce any
- * persisted-record scope inside their handler. Mailbox mutations intentionally
- * retain the legacy fallback above until SEC-FOLDER-MULTI-001 defines their
- * source/destination policy.
- */
-const FOLDER_AGNOSTIC_TOOLS = new Set<string>([
-  // Mail-derived analytics, folder/label listings, unread counts, and FTS
-  // status/rebuild are intentionally absent. Their handlers currently inspect
-  // whole-account INBOX/Sent data or expose every folder's metadata, so they
-  // must fail closed until they implement allowlist-aware filtering.
-  "get_connection_status",
-  "clear_cache", "get_logs", "start_bridge", "shutdown_server", "restart_server",
-  "list_scheduled_emails", "cancel_scheduled_email",
-  "list_pending_reminders", "cancel_reminder", "check_reminders",
-  "alias_list", "alias_create_random", "alias_create_custom",
-  "alias_toggle", "alias_delete", "alias_get_activity",
-  "pass_list", "pass_search", "pass_get",
-  "send_email", "send_test_email",
-  "schedule_email",
-  "request_permission_escalation", "check_escalation_status",
-]);

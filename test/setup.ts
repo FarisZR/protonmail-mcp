@@ -16,7 +16,7 @@
  * the canonical pattern):
  *
  *     let prev: string | undefined;
- *     beforeEach(() => { prev = process.env.MAILPOUCH_INSECURE_BRIDGE; delete process.env.MAILPOUCH_INSECURE_BRIDGE; });
- *     afterEach(() => { if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev; else delete process.env.MAILPOUCH_INSECURE_BRIDGE; });
+ *     beforeEach(() => { prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE; delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE; });
+ *     afterEach(() => { if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev; else delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE; });
  */
-process.env.MAILPOUCH_INSECURE_BRIDGE = "1";
+process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = "1";

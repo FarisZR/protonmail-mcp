@@ -1,33 +1,3 @@
-/**
- * HTTP transport for mailpouch (remote / self-host mode).
- *
- * Spec reference: https://modelcontextprotocol.io/specification/2025-11-25
- *
- * Auth is OAuth 2.1 only — there is no shared static bearer. Every caller
- * authenticates as its OWN client, so a token always maps to a specific,
- * gated, revocable agent identity (per-agent grant + audit). Two grant types
- * share the one listener:
- *
- *   1. **authorization_code + PKCE** — interactive agents. RFC 7591 Dynamic
- *      Client Registration + RFC 8414 / 9728 metadata + PKCE S256 + RFC 8707
- *      resource indicators. Consent is automatic; the only human gate is the
- *      per-agent Approve/Deny in the Agents tab (no admin password). The token
- *      is inert until the operator approves the grant.
- *
- *   2. **client_credentials** — headless / unattended agents (cron, CI). The
- *      operator issues a service account out-of-band (`mailpouch agent issue`
- *      or the Settings UI); the agent logs in with its own client_id +
- *      client_secret. The grant is pre-approved at issuance, so no interactive
- *      consent is needed, yet GrantManager still gates every tool call.
- *
- * Every unauthenticated path is rate-limited per IP. The authed /mcp
- * endpoint is rate-limited per token key so a compromised token can't
- * DoS Bridge.
- *
- * Requests without a valid credential get 401 with a `WWW-Authenticate`
- * header per RFC 6750.
- */
-
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { createServer as createSecureServer } from "https";
 import { readFileSync } from "fs";
@@ -40,7 +10,6 @@ import { OAuthStore } from "./oauth-store.js";
 import { OAuthHandlers, type RefreshDecision } from "./oauth-handlers.js";
 import { TokenBucketLimiter } from "./rate-limit.js";
 import { grantHasExpired, isServiceAccountGrant, type AgentGrantStore } from "../agents/grant-store.js";
-import type { ServiceAccountStore } from "../agents/service-account-store.js";
 import { notifications } from "../agents/notifications.js";
 import { runWithCaller } from "../agents/caller-context.js";
 
@@ -87,13 +56,6 @@ export interface HttpTransportOptions {
    */
   autoApproveAgents?: boolean;
   /**
-   * Persisted service accounts (client_credentials grant). When set, each is
-   * registered into the OAuth client table (for name display) and the token
-   * endpoint accepts the client_credentials grant verified against this store.
-   * Their matching active AgentGrant is ensured by the caller at startup.
-   */
-  serviceAccounts?: ServiceAccountStore;
-  /**
    * Optional path for persisting public DCR clients and OAuth token hashes so they
    * survive a daemon restart (field finding #7). Only hashes + metadata are
    * written (0600) — never raw bearers or service-account secrets. When omitted,
@@ -123,8 +85,7 @@ function extractBearer(req: IncomingMessage): string | null {
 }
 
 /**
- * XPORT-011: defence-in-depth security headers, mirroring the set the settings
- * server applies. Applied on every transport response so a JSON / 401 / 404
+ * Defence-in-depth security headers. Applied on every transport response so a JSON / 401 / 404
  * body can't be sniffed, framed, or cached by an intermediary.
  */
 function setSecurityHeaders(res: ServerResponse): void {
@@ -201,12 +162,9 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
   const host = opts.host ?? "127.0.0.1";
   const path = opts.path ?? "/mcp";
 
-  // OAuth is mandatory in remote mode: every caller must authenticate as its
-  // own client (authorization_code for interactive agents, client_credentials
-  // for service accounts) so it is independently gated, audited, and revocable.
   // The legacy shared static bearer — which bypassed all of that — is gone.
   if (!opts.oauthEnabled) {
-    throw new Error("HTTP transport requires OAuth (remoteOauthEnabled). The static bearer was removed — every agent must authenticate as its own client. Issue a service account with `mailpouch agent issue` for headless/programmatic use.");
+    throw new Error("HTTP transport requires OAuth.");
   }
 
   // One transport per client session (keyed by Mcp-Session-Id). The MCP SDK
@@ -273,29 +231,12 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
     logger.info(
       opts.autoApproveAgents
         ? "OAuth enabled (automatic consent, auto-approve): agents self-register and are active immediately, limited by the global permission preset."
-        : "OAuth enabled (automatic consent): agents self-register and obtain a token automatically; each is inert until you Approve it in the Agents tab, and a pending request expires after 5 minutes.",
+        : "OAuth enabled (automatic consent): agents self-register and obtain a token automatically; each is inert until the operator approves it with protonmail-mcp agent approve, and a pending request expires after 5 minutes.",
       "HTTPTransport",
     );
   }
 
   const oauthStore = new OAuthStore(opts.oauthTokensPath);
-  // Register persisted service accounts as client_credentials clients so their
-  // token-authenticated calls resolve to a human-readable client_name. Identity
-  // is still the service-account store; this is display + metadata only.
-  if (opts.serviceAccounts) {
-    const now = Math.floor(Date.now() / 1000);
-    for (const acct of opts.serviceAccounts.list()) {
-      oauthStore.registerServiceClient({
-        client_id: acct.clientId,
-        client_id_issued_at: now,
-        client_name: acct.clientName,
-        redirect_uris: [],
-        grant_types: ["client_credentials"],
-        response_types: [],
-        token_endpoint_auth_method: "client_secret_basic",
-      });
-    }
-  }
   // Invalidate outstanding access tokens immediately when a grant transitions
   // out of "active". Without this, a revoked agent's existing token stayed
   // valid up to OAUTH_ACCESS_TOKEN_TTL_MS (24 h).
@@ -328,7 +269,7 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
         const snapshot = opts.agentGrants!.getAuthorizationSnapshot(c.client_id);
         if (snapshot.kind === "unavailable") return "unavailable";
         const grant = snapshot.kind === "present" ? snapshot.grant : undefined;
-        if (grant && (grant.status === "revoked" || grant.status === "expired"
+        if (grant && (isServiceAccountGrant(grant) || grant.status === "revoked" || grant.status === "expired"
           || (grant.status !== "pending" && grantHasExpired(grant)))) {
           return "denied";
         }
@@ -343,24 +284,6 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
         unauthLimiter,
         ensureClientGrant,
         clientIp,
-        opts.serviceAccounts
-          ? (clientId, secret) => {
-              // verify() reloads from disk, so an account issued/re-issued by a
-              // separate `mailpouch agent` process is honored without a restart.
-              const acct = opts.serviceAccounts!.verify(clientId, secret);
-              if (!acct) return false;
-              // (Re)activate the grant live in the running daemon's store so a
-              // freshly-issued — or previously-revoked-then-re-issued — service
-              // account works immediately, no restart. Idempotent.
-              opts.agentGrants?.ensureActiveServiceGrant({
-                clientId: acct.clientId,
-                clientName: acct.clientName,
-                preset: acct.preset,
-                conditions: acct.conditions,
-              });
-              return true;
-            }
-          : undefined,
         ensureClientGrant,
         refreshCheck,
       )
@@ -414,18 +337,12 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
     let callerClientId = "";
     let callerClientName = "";
 
-    // Every caller authenticates as its own OAuth client — there is no shared
-    // static-bearer bypass. Interactive agents obtain a token via
-    // authorization_code + PKCE (gated by per-agent Approve/Deny); headless
-    // agents via client_credentials (a pre-approved service account). A verified
-    // token always resolves to a real client_id that GrantManager gates and the
-    // audit log attributes.
     if (token && oauthHandlers) {
       const rec = oauthStore.verifyToken(token);
       if (rec) {
         // A bearer token is only a credential; its grant remains the live
         // authorization source. Read a fresh durable snapshot on EVERY HTTP
-        // request so an external Settings/CLI process can revoke access
+        // request so the operator CLI can revoke access
         // without relying on this daemon receiving an in-process event. Do
         // this before resource/IP checks too, so a definitively inactive grant
         // invalidates all cached bearers regardless of request shape.
@@ -437,41 +354,16 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
             // so recovery does not force an unnecessary OAuth re-auth.
             logger.warn(`Grant snapshot unavailable for OAuth client ${rec.clientId}; rejecting bearer without revoking it`, "HTTPTransport");
             res.statusCode = 401;
-            res.setHeader("WWW-Authenticate", 'Bearer realm="mailpouch", error="invalid_token"');
+            res.setHeader("WWW-Authenticate", 'Bearer realm="protonmail-mcp", error="invalid_token"');
             res.end(JSON.stringify({ error: "invalid_token" }));
             return;
           }
 
           const grant = grantSnapshot.kind === "present" ? grantSnapshot.grant : undefined;
-          // Primary grant state is independently authoritative. Resolve it
-          // first so a corrupt service-account file can never postpone token
-          // purging for an already-revoked/expired/missing grant.
-          let definitelyInactive = !grant
+          const definitelyInactive = !grant || isServiceAccountGrant(grant)
             || grant.status === "revoked"
             || grant.status === "expired"
             || (grant.status !== "pending" && grantHasExpired(grant));
-          if (!definitelyInactive && grant && isServiceAccountGrant(grant)) {
-            // A client_credentials grant has a second durable authority: its
-            // credential record. A cross-file revoke can delete that record
-            // before the companion AgentGrant write completes, so consult it
-            // directly rather than trusting the active grant alone.
-            if (!opts.serviceAccounts) {
-              definitelyInactive = true;
-            } else {
-              const serviceSnapshot = opts.serviceAccounts.getAuthorizationSnapshot(rec.clientId);
-              if (serviceSnapshot.kind === "unavailable") {
-                // Same recoverability rule as grant storage: reject while the
-                // credential source is unreadable, but do not make a transient
-                // filesystem failure revoke a bearer permanently.
-                logger.warn(`Service-account snapshot unavailable for OAuth client ${rec.clientId}; rejecting bearer without revoking it`, "HTTPTransport");
-                res.statusCode = 401;
-                res.setHeader("WWW-Authenticate", 'Bearer realm="mailpouch", error="invalid_token"');
-                res.end(JSON.stringify({ error: "invalid_token" }));
-                return;
-              }
-              definitelyInactive = serviceSnapshot.kind === "missing";
-            }
-          }
           // Pending bearers deliberately survive: they must reach the MCP
           // grant gate, which reports the actionable pending-approval state.
           // Missing/revoked/expired grants are definitive and invalidate every
@@ -485,7 +377,7 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
             const n = oauthStore.revokeTokensForClient(rec.clientId);
             if (n > 0) logger.info(`Revoked ${n} OAuth token(s) for inactive grant ${rec.clientId}`, "HTTPTransport");
             res.statusCode = 401;
-            res.setHeader("WWW-Authenticate", 'Bearer realm="mailpouch", error="invalid_token"');
+            res.setHeader("WWW-Authenticate", 'Bearer realm="protonmail-mcp", error="invalid_token"');
             res.end(JSON.stringify({ error: "invalid_token" }));
             return;
           }
@@ -495,7 +387,7 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
         const expectedResource = `${issuer}${path}`;
         if (rec.resource && rec.resource !== expectedResource) {
           res.statusCode = 401;
-          res.setHeader("WWW-Authenticate", `Bearer realm="mailpouch", error="invalid_token", error_description="token resource does not match endpoint"`);
+          res.setHeader("WWW-Authenticate", `Bearer realm="protonmail-mcp", error="invalid_token", error_description="token resource does not match endpoint"`);
           res.end(JSON.stringify({ error: "invalid_token" }));
           return;
         }
@@ -517,8 +409,8 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
       res.statusCode = 401;
       res.setHeader("WWW-Authenticate",
         oauthHandlers
-          ? `Bearer realm="mailpouch", resource_metadata="${issuer}/.well-known/oauth-protected-resource"`
-          : 'Bearer realm="mailpouch"',
+          ? `Bearer realm="protonmail-mcp", resource_metadata="${issuer}/.well-known/oauth-protected-resource"`
+          : 'Bearer realm="protonmail-mcp"',
       );
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "invalid_token" }));

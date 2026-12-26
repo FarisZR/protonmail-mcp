@@ -1,9 +1,9 @@
-# MailPouch + headless Proton Mail Bridge. Setup: docs/docker.md
+# protonmail-mcp + headless Proton Mail Bridge. Setup: README.md
 #
-# Bridge publishes no ports: only MailPouch reaches it, over the private
-# `bridge` network. MailPouch's HTTP daemon is published on the host's loopback
-# interface; put a TLS reverse proxy in front of it for remote agents.
-name: mailpouch
+# Bridge publishes no ports: only protonmail-mcp reaches it, over the private
+# `bridge` network. protonmail-mcp's HTTP daemon is published on the host's loopback
+# interface; expose only OAuth through a TLS reverse proxy.
+name: protonmail-mcp
 
 services:
   protonmail-bridge:
@@ -11,46 +11,42 @@ services:
     # https://github.com/dancwilliams/protonmail-bridge-docker
     image: ghcr.io/dancwilliams/protonmail-bridge-docker:v3.27.1-11@sha256:04b73398443c6e14610ffb257ca01e69c2ef3c0926aa6a0abd5ef64cef07d85f
     restart: unless-stopped
-    # Runs Bridge with its gRPC service on so MailPouch can read the Proton
+    # Runs Bridge with its gRPC service on so protonmail-mcp can read the Proton
     # account's sender addresses; `init` and IMAP/SMTP work as before.
-    entrypoint: ["bash", "/mailpouch/bridge-grpc.sh"]
+    entrypoint: ["bash", "/protonmail-mcp/bridge-grpc.sh"]
     environment:
       # Optional: encrypt Bridge's keychain at rest (set it before `init`).
       KEYRING_PASSPHRASE: ${KEYRING_PASSPHRASE:-}
     volumes:
       - bridge:/root
-      - ./docker/bridge-grpc.sh:/mailpouch/bridge-grpc.sh:ro
-      # Bridge's gRPC socket and token, shared with MailPouch only.
+      - ./docker/bridge-grpc.sh:/protonmail-mcp/bridge-grpc.sh:ro
+      # Bridge's gRPC socket and token, shared with protonmail-mcp only.
       - bridge-grpc:/run/mailpouch-bridge
     networks:
       - bridge
 
-  mailpouch:
-    image: ghcr.io/fzr-forks/mailpouch:${MAILPOUCH_TAG:-latest}
+  protonmail-mcp:
+    image: ghcr.io/fariszr/protonmail-mcp:${PROTONMAIL_MCP_TAG-${MAILPOUCH_TAG-edge}}
     build: .
     restart: unless-stopped
     depends_on:
       protonmail-bridge:
         condition: service_healthy
     environment:
-      # URL agents use to reach MailPouch (the OAuth issuer), e.g. your proxy.
-      MAILPOUCH_PUBLIC_URL: ${MAILPOUCH_PUBLIC_URL:-http://127.0.0.1:8788}
+      # URL agents use to reach protonmail-mcp (the OAuth issuer), e.g. your proxy.
+      PROTONMAIL_MCP_PUBLIC_URL: ${PROTONMAIL_MCP_PUBLIC_URL-${MAILPOUCH_PUBLIC_URL-http://127.0.0.1:8788}}
       # Global permission ceiling for every agent.
-      MAILPOUCH_PERMISSION_PRESET: ${MAILPOUCH_PERMISSION_PRESET:-supervised}
-      # Optional: only mail with this Proton label is visible to agents. Leaving
-      # it empty keeps the current setting; MAILPOUCH_AI_ACCESS_LABEL_OFF=true
-      # turns the restriction off.
-      MAILPOUCH_AI_ACCESS_LABEL: ${MAILPOUCH_AI_ACCESS_LABEL:-}
-      MAILPOUCH_AI_ACCESS_LABEL_OFF: ${MAILPOUCH_AI_ACCESS_LABEL_OFF:-}
+      PROTONMAIL_MCP_PERMISSION_PRESET: ${PROTONMAIL_MCP_PERMISSION_PRESET-${MAILPOUCH_PERMISSION_PRESET-supervised}}
+      PROTONMAIL_MCP_AI_ACCESS_LABEL: ${PROTONMAIL_MCP_AI_ACCESS_LABEL-${MAILPOUCH_AI_ACCESS_LABEL-AI}}
       # true: agents that complete OAuth are active immediately, limited by the
-      # preset above (no `mailpouch agent approve`). Only use it when /mcp is
+      # preset above (no `protonmail-mcp agent approve`). Only use it when /mcp is
       # private (VPN, SSH tunnel, authenticated MCP tunnel).
-      MAILPOUCH_AUTO_APPROVE_AGENTS: ${MAILPOUCH_AUTO_APPROVE_AGENTS:-}
+      PROTONMAIL_MCP_AUTO_APPROVE_AGENTS: ${PROTONMAIL_MCP_AUTO_APPROVE_AGENTS-${MAILPOUCH_AUTO_APPROVE_AGENTS-}}
     volumes:
       - mailpouch:/data
       - bridge-grpc:/run/mailpouch-bridge:ro
     ports:
-      - "${MAILPOUCH_BIND:-127.0.0.1}:8788:8788"
+      - "${PROTONMAIL_MCP_BIND-${MAILPOUCH_BIND-127.0.0.1}}:8788:8788"
     networks:
       - bridge
 
@@ -60,4 +56,6 @@ networks:
 volumes:
   bridge: {}
   bridge-grpc: {}
-  mailpouch: {}
+  # Keep the old Compose volume key for upgrades; new volumes use the new name.
+  mailpouch:
+    name: ${PROTONMAIL_MCP_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_data}

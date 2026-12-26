@@ -1,6 +1,6 @@
 name: Docker image
 
-# Builds the MailPouch container image and publishes it to GitHub Container
+# Builds the protonmail-mcp container image and publishes it to GitHub Container
 # Registry: `edge` + `sha-<commit>` from main, `<version>` + `latest` from
 # releases. Pull requests only build (no push).
 on:
@@ -43,7 +43,7 @@ jobs:
     - id: meta
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
       with:
-        images: ghcr.io/${{ github.repository_owner }}/mailpouch
+        images: ghcr.io/${{ github.repository_owner }}/protonmail-mcp
         tags: |
           type=edge,branch=main
           type=sha,format=long

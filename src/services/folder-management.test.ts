@@ -100,60 +100,6 @@ describe('Folder Management', () => {
     });
   });
 
-  describe('deleteFolder', () => {
-    it('should delete a folder', async () => {
-      const result = await service.deleteFolder('MyFolder');
-      expect(result).toBe(true);
-    });
-
-    it('should prevent deletion of system folders', async () => {
-      const systemFolders = ['INBOX', 'Sent', 'Drafts', 'Trash', 'Spam'];
-
-      for (const folder of systemFolders) {
-        await expect(service.deleteFolder(folder)).rejects.toThrow(
-          `Cannot delete protected folder: ${folder}`
-        );
-      }
-    });
-
-    it('should throw error if folder does not exist', async () => {
-      const mockClient = (service as any).client;
-      mockClient.mailboxDelete.mockRejectedValueOnce({
-        responseText: 'NONEXISTENT',
-      });
-
-      await expect(service.deleteFolder('NonExistent')).rejects.toThrow(
-        "Folder 'NonExistent' does not exist"
-      );
-    });
-
-    it('should throw error if folder is not empty', async () => {
-      const mockClient = (service as any).client;
-      mockClient.mailboxDelete.mockRejectedValueOnce({
-        responseText: 'HASCHILDREN',
-      });
-
-      await expect(service.deleteFolder('MyFolder')).rejects.toThrow(
-        "Folder 'MyFolder' is not empty"
-      );
-    });
-
-    it('should throw error if not connected', async () => {
-      const disconnectedService = new SimpleIMAPService();
-      await expect(disconnectedService.deleteFolder('Test')).rejects.toThrow(
-        'IMAP client not connected'
-      );
-    });
-
-    it('should re-throw unrecognised errors from mailboxDelete (line 1750)', async () => {
-      const mockClient = (service as any).client;
-      const genericError = new Error('Server internal error');
-      mockClient.mailboxDelete.mockRejectedValueOnce(genericError);
-
-      await expect(service.deleteFolder('MyFolder')).rejects.toThrow('Server internal error');
-    });
-  });
-
   describe('renameFolder', () => {
     it('should rename a folder', async () => {
       const result = await service.renameFolder('OldName', 'NewName');
@@ -215,19 +161,19 @@ describe('Folder Management', () => {
       mockClient.list.mockResolvedValueOnce([
         { path: 'Papelera', name: 'Papelera', delimiter: '/', flags: new Set(), specialUse: '\\Trash' },
       ]);
-      await expect(service.deleteFolder('Papelera')).rejects.toThrow(
-        'Cannot delete protected folder: Papelera'
+      await expect(service.renameFolder('Papelera', 'Other')).rejects.toThrow(
+        'Cannot rename protected folder: Papelera'
       );
-      expect(mockClient.mailboxDelete).not.toHaveBeenCalled();
+      expect(mockClient.mailboxRename).not.toHaveBeenCalled();
     });
 
-    it('fails CLOSED: refuses delete when folder discovery fails (no silent destroy)', async () => {
+    it('fails CLOSED: refuses rename when folder discovery fails (no silent destroy)', async () => {
       const mockClient = (service as any).client;
       mockClient.list.mockRejectedValueOnce(new Error('discovery down'));
       // A non-English name can't be ruled out as a localised system mailbox when
-      // discovery fails — the delete must throw, never proceed.
-      await expect(service.deleteFolder('Folders/Maybe')).rejects.toThrow();
-      expect(mockClient.mailboxDelete).not.toHaveBeenCalled();
+      // discovery fails — the rename must throw, never proceed.
+      await expect(service.renameFolder('Folders/Maybe', 'Other')).rejects.toThrow();
+      expect(mockClient.mailboxRename).not.toHaveBeenCalled();
     });
 
     it('refuses renaming a folder INTO a reserved system name', async () => {
@@ -261,11 +207,6 @@ describe('Folder Management', () => {
       expect(clearSpy).toHaveBeenCalled();
     });
 
-    it('should clear folder cache after deleting folder', async () => {
-      const clearSpy = vi.spyOn((service as any).folderCache, 'clear');
-      await service.deleteFolder('MyFolder');
-      expect(clearSpy).toHaveBeenCalled();
-    });
 
     it('should clear folder cache after renaming folder', async () => {
       const clearSpy = vi.spyOn((service as any).folderCache, 'clear');
@@ -280,11 +221,6 @@ describe('Folder Management', () => {
       expect((service as any).folderCachedAt).toBe(0);
     });
 
-    it('should reset folderCachedAt to 0 after deleteFolder', async () => {
-      (service as any).folderCachedAt = Date.now();
-      await service.deleteFolder('MyFolder');
-      expect((service as any).folderCachedAt).toBe(0);
-    });
 
     it('should reset folderCachedAt to 0 after renameFolder', async () => {
       (service as any).folderCachedAt = Date.now();

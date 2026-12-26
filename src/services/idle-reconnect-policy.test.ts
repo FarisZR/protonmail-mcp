@@ -48,12 +48,12 @@ function primeConfig(svc: SimpleIMAPService) {
 describe("IDLE reconnect policy", () => {
   let prev: string | undefined;
   beforeEach(() => {
-    prev = process.env.MAILPOUCH_INSECURE_BRIDGE;
-    process.env.MAILPOUCH_INSECURE_BRIDGE = "1";
+    prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
+    process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = "1";
   });
   afterEach(() => {
-    if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev;
-    else delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+    if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev;
+    else delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
   });
 
   it("STOPS and surfaces on a credential/login failure (no endless retry)", async () => {
@@ -145,12 +145,12 @@ describe("IDLE reconnect policy", () => {
 describe("tool calls get an actionable error when the connection is bad", () => {
   let prev: string | undefined;
   beforeEach(() => {
-    prev = process.env.MAILPOUCH_INSECURE_BRIDGE;
-    process.env.MAILPOUCH_INSECURE_BRIDGE = "1";
+    prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
+    process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = "1";
   });
   afterEach(() => {
-    if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev;
-    else delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+    if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev;
+    else delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
   });
 
   // ensureConnection is the chokepoint every IMAP tool passes through.
@@ -192,9 +192,9 @@ describe("tool calls get an actionable error when the connection is bad", () => 
 
 describe("reloadCredentials (flush old, load new on a Settings save)", () => {
   let prev: string | undefined;
-  beforeEach(() => { prev = process.env.MAILPOUCH_INSECURE_BRIDGE; process.env.MAILPOUCH_INSECURE_BRIDGE = "1"; });
+  beforeEach(() => { prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE; process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = "1"; });
   afterEach(() => {
-    if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev; else delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+    if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev; else delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
   });
 
   it("loads the new password into the live config, clears the auth-stop, and reconnects", async () => {

@@ -50,13 +50,13 @@ describe("SMTPService TLS strict mode (no allowInsecureBridge)", () => {
   let prev: string | undefined;
 
   beforeEach(() => {
-    prev = process.env.MAILPOUCH_INSECURE_BRIDGE;
-    delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+    prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
+    delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
   });
 
   afterEach(() => {
-    if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev;
-    else delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+    if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev;
+    else delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
   });
 
   it("defers error to sendEmail when localhost has credentials but no cert path and no opt-in", async () => {
@@ -149,15 +149,15 @@ describe("SMTPService TLS insecure opt-in", () => {
     expect(svc.insecureTls).toBe(true);
   });
 
-  it("runs in insecure mode when MAILPOUCH_INSECURE_BRIDGE=1 is set in env", () => {
-    const prev = process.env.MAILPOUCH_INSECURE_BRIDGE;
-    process.env.MAILPOUCH_INSECURE_BRIDGE = "1";
+  it("runs in insecure mode when PROTONMAIL_MCP_INSECURE_BRIDGE=1 is set in env", () => {
+    const prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
+    process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = "1";
     try {
       const svc = new SMTPService(baseConfig());
       expect(svc.insecureTls).toBe(true);
     } finally {
-      if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev;
-      else delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+      if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev;
+      else delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
     }
   });
 

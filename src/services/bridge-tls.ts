@@ -58,10 +58,9 @@ export interface BridgeTlsConfig {
 
 /**
  * Resolve TLS options for a Proton Bridge connection from (host, cert path,
- * allow-insecure) — the single decision both the IMAP service `connect()` and
- * the settings connection-check need:
- *  - non-localhost          → standard validation (minVersion TLSv1.2);
- *  - localhost + cert       → pin the cert (buildBridgeTlsOptions);
+ * allow-insecure) — shared by SMTP and IMAP:
+ *  - non-localhost, no cert → standard validation (minVersion TLSv1.2);
+ *  - any host + cert        → pin the cert (buildBridgeTlsOptions);
  *  - localhost + cert fails  → throw UNLESS allowInsecure (then validation off);
  *  - localhost + no cert     → throw UNLESS allowInsecure (then validation off).
  * `insecure` reports whether validation was disabled; `logs` are returned (not
@@ -102,15 +101,15 @@ export function buildBridgeTlsConfig(
       if (!allowInsecure || !isLocalhost) {
         throw new Error(
           `Bridge cert at "${resolved}" could not be loaded and allowInsecureBridge is not set. ` +
-          `Fix the cert path in Settings → Connection, or set allowInsecureBridge: true ` +
-          `(or MAILPOUCH_INSECURE_BRIDGE=1) to opt into the legacy insecure behavior. ` +
+          `Fix the cert path in the Bridge configuration, or set allowInsecureBridge: true ` +
+          `(or PROTONMAIL_MCP_INSECURE_BRIDGE=1) to opt into the legacy insecure behavior. ` +
           `Underlying error: ${(err as Error).message}`,
         );
       }
       logs.push({
         level: "warn",
         msg: `Failed to load Bridge cert at "${resolved}" — running with TLS validation DISABLED (allowInsecureBridge is set). ` +
-          `Export a fresh cert from Bridge → Help → Export TLS Certificate and update Settings → Connection to re-secure.`,
+          `Export a fresh cert from Bridge → Help → Export TLS Certificate and update the Bridge configuration to re-secure.`,
       });
       return { tlsOptions: insecureOpts, insecure: true, logs };
     }
@@ -119,8 +118,8 @@ export function buildBridgeTlsConfig(
   if (!allowInsecure) {
     throw new Error(
       "No Bridge certificate configured. Export the cert from Bridge → Help → Export TLS Certificate " +
-      "and set 'bridgeCertPath' in Settings → Connection. To opt into the legacy behavior (TLS validation " +
-      "disabled for localhost), set allowInsecureBridge: true or launch with MAILPOUCH_INSECURE_BRIDGE=1.",
+      "and set 'bridgeCertPath' in the Bridge configuration. To opt into the legacy behavior (TLS validation " +
+      "disabled for localhost), set allowInsecureBridge: true or launch with PROTONMAIL_MCP_INSECURE_BRIDGE=1.",
     );
   }
   logs.push({

@@ -16,7 +16,7 @@ import { randomBytes } from "crypto";
 import { withFileLock } from "./file-lock.js";
 
 function tmpTarget(): string {
-  return join(tmpdir(), `mailpouch-lock-${randomBytes(6).toString("hex")}.json`);
+  return join(tmpdir(), `protonmail-mcp-lock-${randomBytes(6).toString("hex")}.json`);
 }
 
 describe("withFileLock", () => {
@@ -87,7 +87,7 @@ describe("withFileLock", () => {
   });
 
   it.runIf(process.platform !== "win32")("serializes an existing store and its file-symlink alias through one lock", () => {
-    const directory = mkdtempSync(join(tmpdir(), "mailpouch-lock-alias-"));
+    const directory = mkdtempSync(join(tmpdir(), "protonmail-mcp-lock-alias-"));
     const target = join(directory, "grants.json");
     const alias = join(directory, "grants-alias.json");
     writeFileSync(target, "[]", { mode: 0o600 });
@@ -106,7 +106,7 @@ describe("withFileLock", () => {
   });
 
   it.runIf(process.platform !== "win32")("serializes new stores reached through a symlinked parent", () => {
-    const directory = mkdtempSync(join(tmpdir(), "mailpouch-lock-parent-alias-"));
+    const directory = mkdtempSync(join(tmpdir(), "protonmail-mcp-lock-parent-alias-"));
     const physicalParent = join(directory, "physical");
     const aliasParent = join(directory, "alias");
     mkdirSync(physicalParent);

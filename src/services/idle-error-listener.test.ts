@@ -5,7 +5,7 @@
  * (routine: Bridge sleep/restart/session caps), imapflow emits 'error'. An
  * EventEmitter that emits 'error' with NO listener throws synchronously →
  * `process.on("uncaughtException")` → gracefulShutdown → the whole process
- * exits. That was a recurring "mailpouch keeps crashing." The reconnect loop
+ * exits. That was a recurring "protonmail-mcp keeps crashing." The reconnect loop
  * recovers from drops on its own; the listener only needs to exist so the
  * async socket error is handled rather than thrown.
  *
@@ -53,12 +53,12 @@ describe("IDLE client error-listener (uncaughtException-crash regression)", () =
   let prev: string | undefined;
   beforeEach(() => {
     constructed.length = 0;
-    prev = process.env.MAILPOUCH_INSECURE_BRIDGE;
-    process.env.MAILPOUCH_INSECURE_BRIDGE = "1";
+    prev = process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
+    process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = "1";
   });
   afterEach(() => {
-    if (prev !== undefined) process.env.MAILPOUCH_INSECURE_BRIDGE = prev;
-    else delete process.env.MAILPOUCH_INSECURE_BRIDGE;
+    if (prev !== undefined) process.env.PROTONMAIL_MCP_INSECURE_BRIDGE = prev;
+    else delete process.env.PROTONMAIL_MCP_INSECURE_BRIDGE;
   });
 
   it("attaches an 'error' listener to the IDLE client so a socket error can't crash the process", async () => {

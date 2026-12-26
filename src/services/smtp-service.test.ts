@@ -1,5 +1,5 @@
 /**
- * Coverage for SMTPService.verifyConnection, sendEmail, sendTestEmail,
+ * Coverage for SMTPService.verifyConnection, sendEmail,
  * close, and wipeCredentials. TLS-specific branch coverage lives in
  * smtp-tls.test.ts; this file exercises the higher-level send and lifecycle
  * paths with a mocked nodemailer transporter.
@@ -322,23 +322,6 @@ describe("SMTPService.sendEmail", () => {
   });
 });
 
-describe("SMTPService.sendTestEmail", () => {
-  it("delegates to sendEmail with a diagnostic subject", async () => {
-    const svc = new SMTPService(makeConfig());
-    const res = await svc.sendTestEmail("user@example.com");
-    expect(res.success).toBe(true);
-    const call = sendMailMock.mock.calls[0][0];
-    expect(call.subject).toMatch(/Test Email/);
-  });
-
-  it("uses a custom body when one is supplied", async () => {
-    const svc = new SMTPService(makeConfig());
-    await svc.sendTestEmail("user@example.com", "<p>hello from test</p>");
-    const call = sendMailMock.mock.calls[0][0];
-    expect(call.html).toContain("hello from test");
-  });
-});
-
 describe("SMTPService.close and wipeCredentials", () => {
   it("closes the transporter on close()", async () => {
     const svc = new SMTPService(makeConfig());
@@ -355,11 +338,10 @@ describe("SMTPService.close and wipeCredentials", () => {
   });
 
   it("wipeCredentials clears password, token, and username, and closes the transporter", () => {
-    const cfg = makeConfig({ password: "secret", smtpToken: "tok", username: "me@example.com" });
+    const cfg = makeConfig({ password: "secret", username: "me@example.com" });
     const svc = new SMTPService(cfg);
     svc.wipeCredentials();
     expect(cfg.smtp.password).toBe("");
-    expect(cfg.smtp.smtpToken).toBe("");
     expect(cfg.smtp.username).toBe("");
     expect(closeMock).toHaveBeenCalled();
   });
@@ -716,13 +698,12 @@ describe("SMTPService.sendEmail optional fields", () => {
 
 const LABEL = "Labels/AI-Accessible";
 describe("SMTP automatic access labels", () => {
-  it("never labels mail sent without the dispatcher's access label (owner and settings sends)", async () => {
+  it("refuses sends without the required access label", async () => {
     const prepare = vi.fn().mockResolvedValue(true);
     const svc = new SMTPService(makeConfig(), { prepare, stop: vi.fn(), discard: vi.fn() });
-    expect((await svc.sendEmail({ to: "a@b.com", subject: "Hi", body: "Body" })).success).toBe(true);
-    expect((await svc.sendTestEmail("a@b.com")).success).toBe(true);
+    expect((await svc.sendEmail({ to: "a@b.com", subject: "Hi", body: "Body" })).success).toBe(false);
     expect(prepare).not.toHaveBeenCalled();
-    expect(sendMailMock.mock.calls.every(([options]) => !("messageId" in options))).toBe(true);
+    expect(sendMailMock).not.toHaveBeenCalled();
     await svc.close();
   });
   it("persists a server-generated Message-ID before dispatch, including alternate senders", async () => {
@@ -755,36 +736,6 @@ describe("SMTP automatic access labels", () => {
     expect(sendMailMock).toHaveBeenCalledTimes(1);
     await svc.close();
   });
-});
-
-it("scheduled delivery uses the same labeling preflight and alternate sender", async () => {
-  const { SchedulerService } = await import("./scheduler.js");
-  const { mkdtempSync, rmSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const dir = mkdtempSync(join(tmpdir(), "mailpouch-scheduled-label-"));
-  const prepare = vi.fn().mockResolvedValue(true);
-  const svc = new SMTPService(makeConfig(), { prepare, stop: vi.fn(), discard: vi.fn() });
-  vi.useFakeTimers();
-  try {
-    const scheduler = new SchedulerService(svc, join(dir, "schedule.json"), {
-      activeAccountId: "primary", resolveAccountIdentity: () => "identity",
-    });
-    const now = Date.now();
-    // An owner record (even one whose stored options name a label) is never labeled; only agent-created records are.
-    scheduler.schedule({ to: "owner@b.com", subject: "Owner", body: "Body", accessLabel: LABEL }, new Date(now + 120_000), "primary", "identity");
-    scheduler.schedule({ from: "alternate@example.com", to: "a@b.com", subject: "Later", body: "Body" }, new Date(now + 120_000), "primary", "identity", LABEL);
-    vi.setSystemTime(now + 180_000);
-    await scheduler.processDue();
-    expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.any(String), LABEL);
-    expect(sendMailMock).toHaveBeenCalledWith(expect.objectContaining({ from: "alternate@example.com", messageId: prepare.mock.calls[0][0] }));
-    expect(sendMailMock).toHaveBeenCalledWith(expect.not.objectContaining({ messageId: expect.anything() }));
-    expect(scheduler.list("primary").map(item => item.status)).toEqual(["sent", "sent"]);
-  } finally {
-    vi.useRealTimers();
-    await svc.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 describe("label queue delivery outcome handling", () => {
@@ -821,10 +772,10 @@ describe("label queue delivery outcome handling", () => {
     expect(discard).toHaveBeenCalledExactlyOnceWith(prepare.mock.calls[0][0]);
     await svc.close();
   });
-  it("preserves normal Message-ID generation when labeling is disabled", async () => {
+  it("fails closed if the active label no longer matches the delivery", async () => {
     const svc = new SMTPService(makeConfig(), { prepare: vi.fn().mockResolvedValue(false), stop: vi.fn(), discard: vi.fn() });
     await svc.sendEmail({ to: "a@b.com", subject: "Hi", body: "Body", accessLabel: LABEL });
-    expect(sendMailMock.mock.calls[0][0]).not.toHaveProperty("messageId");
+    expect(sendMailMock).not.toHaveBeenCalled();
     await svc.close();
   });
   it.each([450, 550])("discards an attempt definitively rejected with SMTP %s", async responseCode => {

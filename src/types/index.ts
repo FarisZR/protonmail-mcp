@@ -1,5 +1,5 @@
 /**
- * Type definitions for mailpouch (the Proton Mail MCP server)
+ * Types shared by Proton Bridge and the MCP handlers
  */
 
 export interface SMTPConfig {
@@ -8,14 +8,12 @@ export interface SMTPConfig {
   secure: boolean;
   username: string;
   password: string;
-  /** Optional SMTP token for direct smtp.protonmail.ch submission (paid plans only) */
-  smtpToken?: string;
   /** Path to exported Proton Bridge TLS certificate for proper localhost cert trust */
   bridgeCertPath?: string;
   /**
    * Explicit opt-in to accept the local Bridge connection without a pinned TLS cert.
    * Default false → the service refuses to start when localhost is used without a cert.
-   * Set true (or MAILPOUCH_INSECURE_BRIDGE=1) to preserve the pre-2026-04 behavior.
+   * Set true (or PROTONMAIL_MCP_INSECURE_BRIDGE=1) to preserve the pre-2026-04 behavior.
    */
   allowInsecureBridge?: boolean;
 }
@@ -36,11 +34,6 @@ export interface ProtonMailConfig {
   smtp: SMTPConfig;
   imap: IMAPConfig;
   debug?: boolean;
-  autoSync?: boolean;
-  syncInterval?: number;
-  autoStartBridge?: boolean;
-  bridgePath?: string;
-  settingsPort?: number;
 }
 
 export interface EmailMessage {
@@ -94,79 +87,12 @@ export interface EmailFolder {
   folderType?: 'system' | 'user-folder' | 'label';
 }
 
-export interface EmailStats {
-  totalEmails: number;
-  unreadEmails: number;
-  starredEmails: number;
-  totalFolders: number;
-  totalContacts: number;
-  averageEmailsPerDay: number;
-  mostActiveContact: string;
-  mostUsedFolder: string;
-  storageUsedMB: number;
-}
-
-export interface EmailAnalytics {
-  volumeTrends: {
-    date: string;
-    received: number;
-    sent: number;
-  }[];
-  topSenders: {
-    email: string;
-    count: number;
-    lastContact: Date;
-  }[];
-  topRecipients: {
-    email: string;
-    count: number;
-    lastContact: Date;
-  }[];
-  /** Null when there are no sent replies with matching received emails to measure against. */
-  responseTimeStats: {
-    average: number;
-    median: number;
-    fastest: number;
-    slowest: number;
-    sampleSize: number;
-  } | null;
-  peakActivityHours: {
-    hour: number;
-    count: number;
-  }[];
-  attachmentStats: {
-    totalAttachments: number;
-    totalSizeMB: number;
-    averageSizeMB: number;
-    mostCommonTypes: {
-      type: string;
-      count: number;
-    }[];
-  };
-}
-
-export interface Contact {
-  email: string;
-  name?: string;
-  /** Email domain (e.g. "anthropic.com") */
-  domain: string;
-  /** Inferred organization name from domain; absent for personal email providers */
-  organization?: string;
-  emailsSent: number;
-  emailsReceived: number;
-  lastInteraction: Date;
-  firstInteraction: Date;
-  averageResponseTime?: number;
-  isFavorite?: boolean;
-}
-
 export interface SendEmailOptions {
   /** Proton SMTP verifies this belongs to the authenticated account. */
   from?: string;
   /**
    * Access-label mailbox to apply to the Sent copy. Set only by the dispatcher
-   * (or the scheduler, from a record's provenance) for mail an agent sends under
-   * the policy; never from tool arguments. Absent means the copy stays unlabeled.
+   * for each agent send, never from tool arguments.
    */
   accessLabel?: string;
   to: string | string[];
@@ -233,53 +159,6 @@ export interface SaveDraftOptions {
   references?: string[];
   /** Server-generated Message-ID; set internally for durable draft labeling, never by tool arguments. */
   messageId?: string;
-}
-
-/** A scheduled email queued for future delivery. */
-export interface ScheduledEmail {
-  id: string;
-  /**
-   * Stable ID of the mailbox that owns this delivery.  This is persisted so a
-   * later active-account switch cannot send a queued message through another
-   * account's SMTP credentials.
-   */
-  accountId: string;
-  /**
-   * Opaque fingerprint of the mailbox/transport identity that owned this
-   * delivery when it was created.  It prevents an account ID that is later
-   * repointed at a different mailbox from reusing queued work.
-   *
-   * Optional only for on-disk migration of records written before identity
-   * fingerprints existed; newly routed records should always set it.
-   */
-  accountIdentity?: string;
-  scheduledAt: string; // ISO 8601
-  options: SendEmailOptions;
-  status: "pending" | "sending" | "sent" | "failed" | "cancelled" | "outcome_unknown";
-  createdAt: string; // ISO 8601
-  error?: string;
-  retryCount?: number;
-  /** Access-label policy under which an agent created this record; such agents only see their own records. */
-  labelScope?: string;
-  /** ISO-8601 earliest time the next send attempt may run (per-item backoff). */
-  nextAttemptAt?: string;
-}
-
-export interface ConnectionStatus {
-  smtp: {
-    connected: boolean;
-    host: string;
-    port: number;
-    lastCheck: Date;
-    error?: string;
-  };
-  imap: {
-    connected: boolean;
-    host: string;
-    port: number;
-    lastCheck: Date;
-    error?: string;
-  };
 }
 
 export interface LogEntry {

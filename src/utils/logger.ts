@@ -1,7 +1,8 @@
 /**
- * Logging utility for mailpouch
+ * Logging utility for protonmail-mcp
  */
 
+import { option } from "../config/env.js";
 import { appendFile, statSync, chmodSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
@@ -25,7 +26,7 @@ function chmodSyncSafe(p: string, m: number): void {
 const SENSITIVE_KEYS = /(password|passphrase|^pass$|^auth$|token|secret|apikey|api_key|verifier|credential|authorization|cookie|oauth|bridgecertpath|attachments|content|^body$)/i;
 
 export function getLogFilePath(): string {
-  const envPath = process.env.MAILPOUCH_LOG_FILE;
+  const envPath = option("LOG_FILE");
   if (envPath) return envPath;
   return join(homedir(), ".mailpouch.log");
 }
@@ -147,7 +148,7 @@ export class Logger {
       // context, even after redaction) are owner-readable only.
       // appendFile creates the file if missing; otherwise the mode is
       // ignored, so we also chmodSync if the file already exists with
-      // looser permissions (e.g. upgraded from an older mailpouch).
+      // looser permissions (e.g. after an upgrade).
       const path = getLogFilePath();
       try {
         const st = statSyncSafe(path);

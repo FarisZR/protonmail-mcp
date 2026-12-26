@@ -1,5 +1,5 @@
 /**
- * Production counterpart of the E2E mailbox identity proof. A label-scoped
+ * Lock-held mailbox identity proof. A label-scoped
  * mutation runs inside `withMailboxScopes`; every IMAP mutation re-checks,
  * while it holds the mailbox lock, that the selected mailbox is the authorized
  * generation and that each UID operand was authorized for it.

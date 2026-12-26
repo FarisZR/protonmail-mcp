@@ -21,7 +21,7 @@ function canonicalIdentity(spec: AccountSpec): string {
   });
 }
 
-/** Opaque fingerprint safe to persist beside queued work and FTS metadata. */
+/** Opaque fingerprint safe to persist beside queued work. */
 export function accountIdentityFingerprint(spec: AccountSpec): string {
   return createHash("sha256").update(canonicalIdentity(spec)).digest("hex");
 }

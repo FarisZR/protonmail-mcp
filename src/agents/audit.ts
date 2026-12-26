@@ -103,7 +103,7 @@ export class AgentAuditLog {
   }
 
   /**
-   * Read the last `limit` rows. Used by the (forthcoming) Log UI tab.
+   * Read the last `limit` rows.
    * Cheap for typical sizes because the file is append-only JSONL; for
    * very large logs consider tailing with a seek, but we're at most 10 MB
    * so a full load + slice is fine.
@@ -129,7 +129,7 @@ export class AgentAuditLog {
 /**
  * Truncated sha256 of JSON.stringify(args). Gives us a stable "same args"
  * fingerprint without storing the content. 16 hex chars = 64 bits of
- * collision resistance, plenty for a dedup hint at mailpouch scale.
+ * collision resistance, plenty for a dedup hint at protonmail-mcp scale.
  */
 export function hashArgs(args: unknown): string {
   if (args === undefined || args === null) return "";

@@ -6,8 +6,8 @@ import { withMailboxScopes } from "../services/mailbox-scope-guard.js";
 import { logger } from "../utils/logger.js";
 import type { EmailFolder, EmailMessage, SaveDraftOptions, SearchEmailOptions } from "../types/index.js";
 import { SEARCH_FOLDER_CAP, type MailboxUidScope, type SimpleIMAPService } from "../services/simple-imap-service.js";
-import { hashArgs, type AgentAuditLog } from "../agents/audit.js";
-import type { CallerContext } from "../agents/caller-context.js";
+import { ALL_TOOLS } from "../config/schema.js";
+
 import { validateLabelName } from "../utils/helpers.js";
 
 const labelAccessChecks = new WeakMap<SimpleIMAPService, () => Promise<void>>();
@@ -27,50 +27,10 @@ export function accessLabelFolder(label: unknown): string | undefined {
   return `Labels/${label}`;
 }
 
-/** Mail tools whose reads and writes go through the label-filtered backend facade. */
-const SCOPED_MAIL_TOOLS = new Set([
-  // Reading and folder metadata.
-  "get_emails", "get_email_by_id", "search_emails", "download_attachment", "get_thread", "extract_action_items",
-  "extract_meeting", "sync_emails", "get_emails_by_label", "get_folders", "sync_folders", "get_unread_count", "list_labels",
-  // Analytics computed per call from filtered Inbox/Sent.
-  "get_email_stats", "get_email_analytics", "get_contacts", "get_volume_trends", "get_correspondence_profile",
-  // Flags.
-  "mark_email_read", "star_email", "mark_answered", "mark_forwarded", "bulk_mark_read", "bulk_star",
-  // Organizing approved messages. Moves keep the access label; the access label itself is never a target.
-  "move_email", "archive_email", "move_to_trash", "move_to_spam", "move_to_folder", "bulk_move_emails",
-  "move_to_label", "bulk_move_to_label", "remove_label", "bulk_remove_label", "create_folder", "rename_folder",
-  // Composing. Outgoing mail and drafts are labeled automatically.
-  "send_email", "reply_to_email", "forward_email", "send_test_email", "save_draft", "schedule_email",
-  "list_scheduled_emails", "cancel_scheduled_email", "list_proton_scheduled",
-]);
-
-/** Tools that never read or change mail. The label policy, even when unreadable, leaves them exactly as they are without it. */
-const NON_MAIL_TOOLS = new Set([
-  "setup_status", "request_permission_escalation", "check_escalation_status", "get_connection_status",
-  "get_server_version", "clear_cache", "start_bridge", "shutdown_server", "restart_server",
-]);
-const NON_MAIL_TOOL_PREFIXES = /^(alias|pass)_/;
-
-/**
- * Mail tools with no safe label-scoped form: permanent or whole-mailbox effects,
- * derived data built from unfiltered mail, or reply reminders (whose records
- * keep a message's subject and recipient after its label is removed).
- * Hidden while the policy is on.
- */
-export const LABEL_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
-  "delete_email", "bulk_delete_emails", "bulk_delete", "empty_trash", "delete_folder",
-  "fts_search", "fts_rebuild", "fts_status", "get_logs",
-  "remind_if_no_reply", "list_pending_reminders", "cancel_reminder", "check_reminders",
-]);
-
-/** Tools outside the mail boundary; the label policy is never read for them. */
-export function isNonMailTool(tool: string): boolean {
-  return NON_MAIL_TOOLS.has(tool) || NON_MAIL_TOOL_PREFIXES.test(tool);
-}
-
-/** Whether a tool is listed and callable while the access-label policy is enabled. */
+/** Only reviewed mail operations may reach the scoped facade. */
+const scopedTools = new Set<string>(ALL_TOOLS);
 export function labelToolVisible(tool: string): boolean {
-  return SCOPED_MAIL_TOOLS.has(tool) || isNonMailTool(tool);
+  return scopedTools.has(tool);
 }
 
 /** Every mailbox path an argument set names, including label/folder shorthand forms. */
@@ -98,39 +58,6 @@ function isAccessPath(path: string, folder: string): boolean {
   const candidate = path.toLowerCase();
   const control = folder.toLowerCase();
   return candidate === control || candidate.startsWith(`${control}/`);
-}
-
-/** Record policy/configuration denials for known callers, then preserve the original MCP error. */
-export function requireLabelToolScope(options: {
-  tool: string;
-  args: Record<string, unknown>;
-  readFolder: () => string | undefined;
-  caller?: CallerContext;
-  audit: Pick<AgentAuditLog, "write">;
-  errorMessage: (error: unknown) => string;
-}): string | undefined {
-  const startedAt = Date.now();
-  if (isNonMailTool(options.tool)) return undefined;
-  try {
-    const folder = options.readFolder();
-    if (folder) scopeLabelTool(options.tool.replace(/^read_surface:/, ""), options.args, folder);
-    return folder;
-  } catch (error) {
-    if (options.caller) {
-      options.audit.write({
-        ts: new Date(startedAt).toISOString(),
-        clientId: options.caller.clientId,
-        clientName: options.caller.clientName,
-        tool: options.tool,
-        argHash: hashArgs(options.args),
-        ok: false,
-        durMs: Date.now() - startedAt,
-        blockedReason: `label policy: ${options.errorMessage(error)}`,
-        ip: options.caller.ip,
-      });
-    }
-    throw error;
-  }
 }
 
 /** Keep existing per-agent folder restrictions; hide the operator-only control mailbox. */
@@ -186,8 +113,10 @@ const PASSTHROUGH_MEMBERS = new Set([
 ]);
 
 /** Request-scoped facade preserving folders/UIDs; revalidate combined results with assertLabelAccessCurrent. */
-export function labelScopedImap(imap: SimpleIMAPService, folder: string | undefined, options: LabelScopeOptions = {}): SimpleIMAPService {
-  if (!folder) return imap;
+export function labelScopedImap(imap: SimpleIMAPService, folder: string, options: LabelScopeOptions = {}): SimpleIMAPService {
+  if (!folder || !folder.startsWith("Labels/") || accessLabelFolder(folder.slice(7)) !== folder) {
+    throw new McpError(ErrorCode.InvalidRequest, "Mailbox unavailable");
+  }
   const normalize = (path: string) => path.toUpperCase() === "INBOX" ? "INBOX" : path;
   const rawFolders = async () => (await imap.syncFolders()).filter(f => !isAccessPath(f.path, folder));
   /** Bridge identities of every message this request released; all must still be approved when it finishes. */
@@ -367,9 +296,14 @@ export function labelScopedImap(imap: SimpleIMAPService, folder: string | undefi
       return emails.map(cleanEmail);
     }),
     getEmailById: (id: string, path?: string) => scopedRead(async ({ resolve }) => (await resolve(id, path))?.email ?? null),
-    downloadAttachment: (id: string, index: number, path?: string) => scopedRead(async ({ resolve }) => {
-      const source = await resolve(id, path);
-      return source ? imap.downloadAttachment(id, index, source.scope.folder, source.scope) : null;
+    downloadAttachment: (id: string, index: number, path?: string) => scopedRead(async ({ scopesFor, release }) => {
+      for await (const scope of scopesFor(path ? [path] : undefined, undefined, undefined, [id])) {
+        if (!scope.uids.includes(id)) continue;
+        const result = await imap.downloadAttachment(id, index, scope.folder, scope);
+        if (result) release(scope, [id]);
+        return result;
+      }
+      return null;
     }),
     getFolders: () => folderListing(),
     syncFolders: () => folderListing(),

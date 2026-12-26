@@ -1,11 +1,13 @@
-// One-time connection of MailPouch to the Bridge container:
-//   docker compose run --rm mailpouch setup-bridge --username you@proton.me
+// One-time connection of protonmail-mcp to the Bridge container:
+//   docker compose run --rm --no-deps protonmail-mcp setup-bridge --username you@proton.me
 //
 // 1. Pins the TLS certificate Bridge presents on the private compose network
 //    (trust on first use; Bridge 3 keeps its certificate inside its vault).
 // 2. Reads the Bridge password shown by Bridge's `info` command (hidden prompt,
 //    or stdin when piped). This is Bridge's own password, not your Proton one.
-// 3. Runs `mailpouch setup` with the container addresses, then `doctor`.
+// 3. Saves the single Bridge profile and checks both connections.
+import { option } from "../dist/config/env.js";
+import { saveBridge } from "../dist/config/loader.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -13,9 +15,9 @@ import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { connect as tlsConnect } from "node:tls";
 
-const host = process.env.MAILPOUCH_BRIDGE_HOST || "protonmail-bridge";
-const imapPort = Number(process.env.MAILPOUCH_BRIDGE_IMAP_PORT || 143);
-const smtpPort = Number(process.env.MAILPOUCH_BRIDGE_SMTP_PORT || 25);
+const host = option("BRIDGE_HOST") || "protonmail-bridge";
+const imapPort = Number(option("BRIDGE_IMAP_PORT") || 143);
+const smtpPort = Number(option("BRIDGE_SMTP_PORT") || 25);
 const certPath = `${process.env.HOME}/bridge-cert.pem`;
 
 const args = process.argv.slice(2);
@@ -75,9 +77,9 @@ console.log(`Pinned the Bridge certificate (SHA-256 ${createHash("sha256").updat
 const password = await readSecret("Bridge password (the Password shown by `info`): ");
 if (!password) { console.error("No password given."); process.exit(2); }
 
-const setup = spawnSync("node", ["/app/dist/index.js", "setup", "--username", username, "--password-stdin",
-  "--imap-host", host, "--imap-port", String(imapPort), "--smtp-host", host, "--smtp-port", String(smtpPort),
-  "--bridge-cert", certPath], { input: password, stdio: ["pipe", "inherit", "inherit"] });
-if (setup.status !== 0) process.exit(setup.status ?? 1);
+saveBridge({
+  id: "primary", providerType: "proton-bridge", username, password, bridgeCertPath: certPath,
+  imapHost: host, imapPort, smtpHost: host, smtpPort, tlsMode: "starttls",
+});
 const doctor = spawnSync("node", ["/app/dist/index.js", "doctor"], { stdio: "inherit" });
 process.exit(doctor.status ?? 1);

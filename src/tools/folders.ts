@@ -1,8 +1,3 @@
-/**
- * Folder management tools: get_folders, sync_folders, create_folder,
- * delete_folder, rename_folder.
- */
-
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { validateRequiredTargetFolder } from "../utils/helpers.js";
 import type { ToolDef, ToolHandler } from "./types.js";
@@ -59,18 +54,6 @@ export const defs: ToolDef[] = [
     },
   },
   {
-    name: "sync_folders",
-    title: "Sync Folders",
-    description: "Refresh the folder list from IMAP (invalidates folder cache). Call this after creating/renaming/deleting folders in another client or if folder counts seem stale.",
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    inputSchema: { type: "object", properties: {} },
-    outputSchema: {
-      type: "object",
-      properties: { success: { type: "boolean" }, folderCount: { type: "number" } },
-      required: ["success", "folderCount"],
-    },
-  },
-  {
     name: "create_folder",
     title: "Create Folder",
     description:
@@ -83,21 +66,6 @@ export const defs: ToolDef[] = [
           type: "string",
           description: "Folder path to create (e.g. Folders/Archive, Labels/Work)",
         },
-      },
-      required: ["folderName"],
-    },
-    outputSchema: ACTION_RESULT_SCHEMA,
-  },
-  {
-    name: "delete_folder",
-    title: "Delete Folder",
-    description:
-      "Delete an empty folder or label. Protected system folders (INBOX, Sent, Drafts, Trash, Spam, Archive, All Mail, Starred) cannot be deleted. Requires { confirmed: true }.",
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
-    inputSchema: {
-      type: "object",
-      properties: {
-        folderName: { type: "string", description: "Folder path to delete" },
       },
       required: ["folderName"],
     },
@@ -127,27 +95,12 @@ export const handlers: Record<string, ToolHandler> = {
     return ok({ folders });
   },
 
-  sync_folders: async (ctx) => {
-    const { imapService, ok } = ctx;
-    // Force a fresh fetch (bypass the folder cache) — that's the whole point of
-    // an explicit "sync"; the cached get_folders could otherwise echo stale data.
-    const folders = await imapService.syncFolders();
-    return ok({ success: true, folderCount: folders.length });
-  },
-
   create_folder: async (ctx) => {
     const { args, imapService, actionOk } = ctx;
     // VALID-011: single required-name gate (rejects empty/whitespace + invalid
     // chars in one McpError shape).
     const folderName = validateRequiredTargetFolder(args.folderName, "folderName");
     await imapService.createFolder(folderName);
-    return actionOk();
-  },
-
-  delete_folder: async (ctx) => {
-    const { args, imapService, actionOk } = ctx;
-    const folderName = validateRequiredTargetFolder(args.folderName, "folderName");
-    await imapService.deleteFolder(folderName);
     return actionOk();
   },
 

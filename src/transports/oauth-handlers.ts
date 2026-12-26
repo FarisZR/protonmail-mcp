@@ -1,5 +1,5 @@
 /**
- * OAuth 2.1 authorization-server HTTP handlers for mailpouch.
+ * OAuth 2.1 authorization-server HTTP handlers for protonmail-mcp.
  *
  * Implements the surface required by the 2025-11-25 MCP spec for an
  * authenticated remote deployment:
@@ -14,7 +14,7 @@
  * Authorize is fully automatic (no admin password, no consent form): a valid
  * request — known client_id, allowlisted redirect_uri, PKCE S256 challenge —
  * immediately issues a code and 302-redirects. The human gate is NOT here; it
- * is the per-agent grant Approve/Deny in the Agents tab. The issued token is
+ * is the per-agent grant Approve/Deny through the operator CLI. The issued token is
  * inert until that grant is approved, and a pending request self-expires after
  * 5 minutes if not approved. PKCE binds the code to the agent's verifier, the
  * redirect_uri is allowlisted, and every endpoint is rate-limited (per IP).
@@ -168,37 +168,6 @@ function verifyPkceS256(verifier: string, challenge: string): boolean {
   return constantTimeEqual(computed, challenge);
 }
 
-/**
- * Extract client_id + client_secret for the client_credentials grant. Supports
- * both RFC 6749 §2.3.1 transports: HTTP Basic (`Authorization: Basic
- * base64(client_id:client_secret)`, each component form-urlencoded) and form
- * body params. Basic takes precedence. Returns null when neither yields a
- * complete pair.
- */
-function extractClientCredentials(
-  req: IncomingMessage,
-  body: Record<string, string>,
-): { clientId: string; clientSecret: string } | null {
-  const auth = req.headers["authorization"];
-  if (typeof auth === "string" && /^basic\s/i.test(auth)) {
-    try {
-      const decoded = Buffer.from(auth.replace(/^basic\s+/i, ""), "base64").toString("utf-8");
-      const idx = decoded.indexOf(":");
-      if (idx >= 0) {
-        const clientId = decodeURIComponent(decoded.slice(0, idx));
-        const clientSecret = decodeURIComponent(decoded.slice(idx + 1));
-        if (clientId && clientSecret) return { clientId, clientSecret };
-      }
-    } catch {
-      // malformed Basic header → fall through to body params
-    }
-  }
-  const clientId = body.client_id ?? "";
-  const clientSecret = body.client_secret ?? "";
-  if (clientId && clientSecret) return { clientId, clientSecret };
-  return null;
-}
-
 export interface OAuthHandlerResult {
   /** True when the handler has already written a response. */
   handled: boolean;
@@ -212,11 +181,6 @@ export class OAuthHandlers {
   /** Extracts the caller IP from a request (injected to avoid importing http.ts
    *  here, which would create an import cycle). */
   private readonly ipExtractor?: (req: IncomingMessage) => string;
-  /** Verifies a service-account client_id + client_secret for the
-   *  client_credentials grant. Returns true when the pair is valid. Injected so
-   *  this module stays free of the agents-layer import. When absent, the
-   *  client_credentials grant is rejected (deployment issued no service accounts). */
-  private readonly verifyClientCredentials?: (clientId: string, secret: string) => boolean;
   /** Called after an authorization code is validated and before its token is
    *  issued, so the transport can make sure the client still has a grant (a
    *  persisted client whose pending grant expired would otherwise get tokens
@@ -235,7 +199,6 @@ export class OAuthHandlers {
     limiter: TokenBucketLimiter,
     onClientRegistered?: (c: { client_id: string; client_name?: string; ip?: string }) => void,
     ipExtractor?: (req: IncomingMessage) => string,
-    verifyClientCredentials?: (clientId: string, secret: string) => boolean,
     onAuthorizationCodeExchanged?: (c: { client_id: string; client_name?: string; ip?: string }) => void,
     refreshCheck?: (c: { client_id: string; client_name?: string; ip?: string }) => RefreshDecision,
   ) {
@@ -244,7 +207,6 @@ export class OAuthHandlers {
     this.limiter = limiter;
     this.onClientRegistered = onClientRegistered;
     this.ipExtractor = ipExtractor;
-    this.verifyClientCredentials = verifyClientCredentials;
     this.onAuthorizationCodeExchanged = onAuthorizationCodeExchanged;
     this.refreshCheck = refreshCheck;
     // Authorize is always automatic-consent (there is no admin password): the
@@ -290,11 +252,9 @@ export class OAuthHandlers {
       registration_endpoint: `${this.cfg.issuer}/oauth/register`,
       revocation_endpoint: `${this.cfg.issuer}/oauth/revoke`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code", "refresh_token", "client_credentials"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
-      // "none" for the public authorization_code (PKCE) flow; basic/post for
-      // service-account client_credentials login.
-      token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
+      token_endpoint_auth_methods_supported: ["none"],
       scopes_supported: SCOPES,
     });
     return { handled: true };
@@ -307,7 +267,7 @@ export class OAuthHandlers {
       authorization_servers: [this.cfg.issuer],
       scopes_supported: SCOPES,
       bearer_methods_supported: ["header"],
-      resource_name: "mailpouch",
+      resource_name: "protonmail-mcp",
     });
     return { handled: true };
   }
@@ -334,15 +294,7 @@ export class OAuthHandlers {
       }
     }
 
-    // XPORT-002 (audit 2026-05-28): the DCR endpoint is public and
-    // unauthenticated, so client_name is fully attacker-controlled. An
-    // attacker who can reach the OAuth endpoints (the whole point of
-    // remote mode) registers a client called "Claude Desktop" or
-    // "mailpouch internal" and a redirect_uri of "https://attacker..." —
-    // the consent screen then renders that familiar name and a human
-    // admin types the admin password. Length-cap + strip control chars
-    // at registration; the consent page additionally shows an
-    // "Untrusted client" badge for every DCR-registered name.
+    // DCR is public. Never trust a caller's display name as an identity.
     const sanitizedName = sanitizeDcrClientName(
       typeof body.client_name === "string" ? body.client_name : undefined,
     );
@@ -356,7 +308,7 @@ export class OAuthHandlers {
     });
 
     // Fire-and-forget: let the transport create the pending AgentGrant so
-    // the user can approve in the settings UI. Handler errors are swallowed
+    // the operator can approve. Handler errors are swallowed
     // — DCR itself succeeded and the caller should still get their client_id.
     try {
       const ip = this.ipExtractor?.(req);
@@ -401,7 +353,7 @@ export class OAuthHandlers {
 
     // AUTO-CONSENT (only mode): agent↔server auth is fully automatic — issue the
     // code immediately and redirect, with NO human password step. The human gate
-    // is NOT removed, it is the per-agent grant Approve/Deny in the Agents tab:
+    // is NOT removed, it is the per-agent grant Approve/Deny through the operator CLI:
     // the issued token is inert until the operator approves the agent, and the
     // pending request self-expires after 5 minutes if not approved. PKCE binds
     // the code to the agent's verifier, the redirect_uri is allowlisted, and the
@@ -446,14 +398,11 @@ export class OAuthHandlers {
     }
 
     const grantType = body.grant_type ?? "";
-    if (grantType === "client_credentials") {
-      return this.handleClientCredentials(req, res, body);
-    }
     if (grantType === "refresh_token") {
       return this.handleRefreshToken(req, res, body);
     }
     if (grantType !== "authorization_code") {
-      error(res, 400, "unsupported_grant_type", `Supported grant types: authorization_code, refresh_token, client_credentials; got ${grantType}.`);
+      error(res, 400, "unsupported_grant_type", `Supported grant types: authorization_code, refresh_token; got ${grantType}.`);
       return { handled: true };
     }
 
@@ -582,39 +531,6 @@ export class OAuthHandlers {
     return { handled: true };
   }
 
-  /**
-   * RFC 6749 §4.4 client_credentials grant — the non-interactive login path for
-   * service accounts (cron/headless agents). The client authenticates with its
-   * own client_id + client_secret (HTTP Basic per §2.3.1, or form body); on a
-   * verified pair we issue an access token bound to that client_id. No PKCE, no
-   * authorization code, no interactive consent — the agent was pre-approved at
-   * issuance (an active grant already exists), so GrantManager still gates every
-   * tool call exactly as for an interactively-approved agent.
-   */
-  private async handleClientCredentials(
-    req: IncomingMessage,
-    res: ServerResponse,
-    body: Record<string, string>,
-  ): Promise<OAuthHandlerResult> {
-    const creds = extractClientCredentials(req, body);
-    // Collapse unknown-client and wrong-secret into one opaque error so the
-    // endpoint isn't a client-id enumeration oracle.
-    if (!creds || !this.verifyClientCredentials?.(creds.clientId, creds.clientSecret)) {
-      error(res, 401, "invalid_client", "Invalid client credentials.");
-      return { handled: true };
-    }
-    const issued = this.store.issueToken({
-      clientId: creds.clientId,
-      scopes: [...SCOPES],
-    });
-    json(res, 200, {
-      access_token: issued.token,
-      token_type: "Bearer",
-      expires_in: Math.floor((issued.expiresAt - Date.now()) / 1000),
-      scope: issued.scopes.join(" "),
-    });
-    return { handled: true };
-  }
 
   private async handleRevoke(req: IncomingMessage, res: ServerResponse): Promise<OAuthHandlerResult> {
     let body: Record<string, string>;

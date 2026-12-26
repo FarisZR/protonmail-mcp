@@ -208,16 +208,13 @@ describe("OAuthStore", () => {
       expect(readFileSync(path, "utf8")).not.toContain(token.token);
     });
 
-    it("does not persist service-account secrets or single-use authorization codes", () => {
+    it("does not persist single-use authorization codes", () => {
       const a = new OAuthStore(path);
       const client = a.registerClient(publicClient);
-      a.registerServiceClient({ ...client, client_id: "service-account", client_secret: "service-secret", grant_types: ["client_credentials"], token_endpoint_auth_method: "client_secret_basic" });
       const code = a.issueAuthCode({ clientId: client.client_id, redirectUri: publicClient.redirect_uris[0]!, codeChallenge: "x", codeChallengeMethod: "S256", scopes: [] });
       a.issueToken({ clientId: client.client_id, scopes: [] });
-      expect(readFileSync(path, "utf8")).not.toContain("service-secret");
       expect(readFileSync(path, "utf8")).not.toContain(code.code);
       const b = new OAuthStore(path);
-      expect(b.getClient("service-account")).toBeUndefined();
       expect(b.consumeAuthCode(code.code)).toBeNull();
     });
 
