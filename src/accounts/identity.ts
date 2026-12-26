@@ -17,7 +17,7 @@ function canonicalIdentity(spec: AccountSpec): string {
     imapPort: spec.imapPort,
     smtpHost: spec.smtpHost.trim().toLowerCase(),
     smtpPort: spec.smtpPort,
-    tlsMode: spec.tlsMode ?? "starttls",
+    tlsMode: spec.tlsMode,
   });
 }
 

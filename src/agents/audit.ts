@@ -7,7 +7,7 @@
  * a truncated sha256 hash of the args instead so "same call repeated" is
  * observable without content leakage.
  *
- * File: ~/.mailpouch-agent-audit.jsonl (0600)
+ * File: agent-audit.jsonl in the data directory (0600)
  * Rotation: when current file exceeds ROTATE_BYTES, rename to .1.gz and
  *           start fresh. Keep KEEP_GENERATIONS compressed generations.
  */

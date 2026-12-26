@@ -1,4 +1,4 @@
-name: Docker image
+name: Build and publish Docker image
 
 # Builds the protonmail-mcp container image and publishes it to GitHub Container
 # Registry: `edge` + `sha-<commit>` from main, `<version>` + `latest` from
@@ -9,7 +9,7 @@ on:
   release:
     types: [published]
   pull_request:
-    paths: [Dockerfile, .dockerignore, docker/**, compose.yaml, package.json, package-lock.json, src/**, .github/workflows/docker.yml]
+    paths: [Dockerfile, .dockerignore, .npmrc, LICENSE, docker/**, compose.yaml, package.json, package-lock.json, tsconfig.json, src/**, .github/workflows/docker.yml]
   workflow_dispatch:
 
 permissions:
@@ -32,6 +32,27 @@ jobs:
 
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+    - name: Build a local image for validation
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        platforms: linux/amd64
+        load: true
+        tags: protonmail-mcp:smoke
+        cache-from: type=gha
+
+    - name: Smoke-test the image without a mailbox or network
+      run: |
+        docker run --rm --network none protonmail-mcp:smoke --help
+        docker run --rm --network none protonmail-mcp:smoke agent list
+        docker run --rm --network none --entrypoint sh protonmail-mcp:smoke -ec '
+          test "$(id -u)" != 0
+          test -w /data
+          command -v pdftotext
+          command -v pdftoppm
+          node -e "require(\"node:sqlite\")"
+        '
+
     - name: Log in to GHCR
       if: github.event_name != 'pull_request'
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -51,7 +72,9 @@ jobs:
           type=semver,pattern={{major}}.{{minor}}
         flavor: latest=auto
 
-    - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+    - name: Build for AMD64 and ARM64 and publish outside pull requests
+      id: image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: .
         platforms: linux/amd64,linux/arm64
@@ -60,3 +83,11 @@ jobs:
         labels: ${{ steps.meta.outputs.labels }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
+
+    - name: Record published image tags and digest
+      if: github.event_name != 'pull_request'
+      env:
+        TAGS: ${{ steps.meta.outputs.tags }}
+        DIGEST: ${{ steps.image.outputs.digest }}
+      run: |
+        printf '### Published container images\n\n```\n%s\n```\n\nDigest: `%s`\n' "$TAGS" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"

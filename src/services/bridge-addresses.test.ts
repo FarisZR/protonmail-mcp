@@ -116,8 +116,8 @@ describe("bridgeGrpcConfigPath", () => {
     expect(bridgeGrpcConfigPath({}, "win32", "C:\\u")).toBeUndefined();
   });
 
-  it("honours the current and legacy gRPC config variables, including turning discovery off", () => {
-    expect(bridgeGrpcConfigPath({ MAILPOUCH_BRIDGE_GRPC_CONFIG: "/run/x.json" }, "linux", "/h")).toBe("/run/x.json");
+  it("honours the gRPC config variable, including turning discovery off", () => {
+    expect(bridgeGrpcConfigPath({ PROTONMAIL_MCP_BRIDGE_GRPC_CONFIG: "/run/x.json" }, "linux", "/h")).toBe("/run/x.json");
     expect(bridgeGrpcConfigPath({ PROTONMAIL_MCP_BRIDGE_GRPC_CONFIG: "off" }, "linux", "/h")).toBeUndefined();
   });
 });

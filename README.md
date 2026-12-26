@@ -14,6 +14,17 @@ and choose which messages it can read by applying a Proton label.
 The server speaks Streamable HTTP at `/mcp`. It has no desktop app, settings UI,
 local mail index, scheduler, public file server or stdio transport.
 
+## Docker image
+
+[GitHub Actions](https://github.com/FarisZR/protonmail-mcp/actions/workflows/docker.yml)
+builds and tests the image, then publishes Linux AMD64 and ARM64 variants to
+`ghcr.io/fariszr/protonmail-mcp`. Use `edge` for the latest build from `main`
+or pin `sha-<full-commit>` in production. See [image tags and setup](docs/docker.md#image-tags).
+
+**Breaking change:** start with a fresh MCP data volume, run `setup-bridge`
+and reconnect your OAuth clients. Previous profiles, grants, tokens and environment
+variable names are not imported. Your Proton mailbox is separate from this volume.
+
 ## Quick start
 
 You need Docker Compose and a Proton plan that includes Bridge. In Proton Mail,
@@ -22,7 +33,7 @@ to `.env` and review the settings. Start with `PROTONMAIL_MCP_PERMISSION_PRESET=
 if you only need search and attachments. Compose defaults to `supervised`, which **allows sending**.
 
 ```sh
-docker compose build protonmail-mcp
+docker compose build protonmail-mcp  # or: docker compose pull protonmail-mcp
 docker compose run --rm protonmail-bridge init
 # In Bridge, run: login, then info, then exit.
 docker compose up -d protonmail-bridge
@@ -52,7 +63,6 @@ Docker network. The doctor command checks IMAP and SMTP without sending mail.
 - [Deployment, configuration and troubleshooting](docs/docker.md)
 - [Mail tools and attachment examples](docs/tools.md)
 - [Access label, grants and security boundaries](SECURITY.md)
-- [Upgrade from MailPouch](docs/migration.md)
 - [Contributing and running tests](CONTRIBUTING.md)
 
 The project is maintained at [FarisZR/protonmail-mcp](https://github.com/FarisZR/protonmail-mcp).

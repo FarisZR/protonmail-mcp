@@ -130,8 +130,7 @@ export class OAuthStore {
     if (persistPath) this.load();
   }
 
-  /** Only public authorization-code clients belong in this store. Service
-   * accounts retain their own durable credential authority. */
+  /** Only public authorization-code clients belong in this store. */
   private static isPublicClient(value: unknown): value is RegisteredClient {
     if (!value || typeof value !== "object") return false;
     const c = value as Partial<RegisteredClient>;
@@ -147,8 +146,7 @@ export class OAuthStore {
       && c.client_secret === undefined;
   }
 
-  /** Public clients registered before refresh-token support carry
-   *  ["authorization_code"]; newer ones add "refresh_token". */
+  /** A public client may request authorization codes with or without refresh tokens. */
   private static isPublicGrantTypes(types: unknown[]): boolean {
     return (types.length === 1 && types[0] === "authorization_code")
       || (types.length === 2 && types[0] === "authorization_code" && types[1] === "refresh_token");
@@ -169,33 +167,33 @@ export class OAuthStore {
     try {
       if (!this.persistPath || !existsSync(this.persistPath)) return;
       const raw = JSON.parse(readFileSync(this.persistPath, "utf-8")) as {
-        clients?: unknown[];
-        tokens?: Array<{ h: string; r: IssuedToken }>;
-        refreshTokens?: Array<{ h?: unknown; r?: unknown }>;
+        version: number;
+        clients: unknown[];
+        tokens: Array<{ h: string; r: IssuedToken }>;
+        refreshTokens: Array<{ h?: unknown; r?: unknown }>;
       };
+      if (raw.version !== 3 || !Array.isArray(raw.clients) || !Array.isArray(raw.tokens)
+          || !Array.isArray(raw.refreshTokens)) return;
       const now = Date.now();
-      if (Array.isArray(raw.clients)) {
-        for (const client of raw.clients) {
-          if (!OAuthStore.isPublicClient(client)) continue;
-          if (this.clients.size >= OAUTH_MAX_CLIENTS) this.evictOldest(this.clients);
-          this.clients.set(client.client_id, client);
-        }
+      for (const client of raw.clients) {
+        if (!OAuthStore.isPublicClient(client)) continue;
+        if (this.clients.size >= OAUTH_MAX_CLIENTS) this.evictOldest(this.clients);
+        this.clients.set(client.client_id, client);
       }
-      for (const entry of raw.tokens ?? []) {
+      for (const entry of raw.tokens) {
+        if (!entry || typeof entry.h !== "string" || !/^[0-9a-f]{64}$/.test(entry.h)) continue;
         const { h, r } = entry;
-        if (!h || !r || typeof r.expiresAt !== "number" || now > r.expiresAt) continue;
+        if (!r || typeof r.expiresAt !== "number" || now > r.expiresAt) continue;
         this.tokens.set(h, r);
         let set = this.tokensByClient.get(r.clientId);
         if (!set) { set = new Set(); this.tokensByClient.set(r.clientId, set); }
         set.add(h);
       }
-      if (Array.isArray(raw.refreshTokens)) {
-        for (const entry of raw.refreshTokens) {
-          if (!entry || typeof entry.h !== "string" || !/^[0-9a-f]{64}$/.test(entry.h)) continue;
-          if (!OAuthStore.isRefreshRecord(entry.r) || this.refreshIsPrunable(entry.r, now)) continue;
-          if (this.refreshTokens.size >= OAUTH_MAX_REFRESH_TOKENS) this.evictOldest(this.refreshTokens);
-          this.refreshTokens.set(entry.h, entry.r);
-        }
+      for (const entry of raw.refreshTokens) {
+        if (!entry || typeof entry.h !== "string" || !/^[0-9a-f]{64}$/.test(entry.h)) continue;
+        if (!OAuthStore.isRefreshRecord(entry.r) || this.refreshIsPrunable(entry.r, now)) continue;
+        if (this.refreshTokens.size >= OAUTH_MAX_REFRESH_TOKENS) this.evictOldest(this.refreshTokens);
+        this.refreshTokens.set(entry.h, entry.r);
       }
     } catch {
       // Corrupt/unreadable token store → start fresh (clients re-auth). Never throw.

@@ -1,6 +1,7 @@
 import { accountIdentityFingerprint } from "./accounts/identity.js";
 import { AgentGrantStore } from "./agents/grant-store.js";
-import { configPath, dataFile, loadBridge, loadSettings } from "./config/loader.js";
+import { dataFile, ensureDataDir } from "./config/paths.js";
+import { loadBridge, loadSettings } from "./config/loader.js";
 import { createMailServer } from "./server.js";
 import { OutgoingLabelQueue } from "./services/outgoing-labels.js";
 import { SimpleIMAPService } from "./services/simple-imap-service.js";
@@ -23,7 +24,8 @@ Docker setup: docker compose run --rm --no-deps protonmail-mcp setup-bridge --us
 Documentation: https://github.com/FarisZR/protonmail-mcp#readme`);
     return;
   }
-  const grants = new AgentGrantStore(dataFile("-agents.json"));
+  ensureDataDir();
+  const grants = new AgentGrantStore(dataFile("agents.json"));
   if (command === "agent") {
     try {
       if (action === "list") {
@@ -62,14 +64,14 @@ Documentation: https://github.com/FarisZR/protonmail-mcp#readme`);
   const settings = loadSettings();
   const identity = accountIdentityFingerprint(account);
   await connect();
-  const labels = new OutgoingLabelQueue(configPath + ".outgoing-labels-" + identity + ".json", imap,
+  const labels = new OutgoingLabelQueue(dataFile("outgoing-labels-" + identity + ".json"), imap,
     () => settings.folder.slice("Labels/".length), async () => { if (!imap.isActive()) await connect(); });
   const smtp = new SMTPService(config, labels);
   const { createSession, events } = createMailServer({ id: account.id, identity, config, imap, smtp, labels }, grants, settings);
   const http = await startHttpTransport({
     server: createSession(), createServer: createSession,
     host: settings.host, port: settings.port, path: "/mcp",
-    oauthEnabled: true, oauthIssuer: settings.issuer, oauthTokensPath: dataFile("-oauth-tokens.json"),
+    oauthEnabled: true, oauthIssuer: settings.issuer, oauthTokensPath: dataFile("oauth-tokens.json"),
     agentGrants: grants, autoApproveAgents: settings.autoApprove,
   });
   events.start();

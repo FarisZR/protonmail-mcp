@@ -2,7 +2,6 @@
  * IMAP Service for reading emails via Proton Bridge
  */
 
-import { option } from "../config/env.js";
 import { ImapFlow, type FetchQueryObject } from 'imapflow';
 import type { Attachment } from 'mailparser';
 import { simpleParser } from 'mailparser';
@@ -669,7 +668,7 @@ export class SimpleIMAPService {
       // breaking the STARTTLS-on-1143 Bridge connection.
       const isLocalhost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
       const allowInsecure = allowInsecureBridge
-        || option("INSECURE_BRIDGE") === '1';
+        || process.env.PROTONMAIL_MCP_INSECURE_BRIDGE === '1';
 
       // Use the same pinned trust anchor as SMTP.
       const tls = buildBridgeTlsConfig(host, bridgeCertPath, allowInsecure);
@@ -3239,7 +3238,7 @@ export class SimpleIMAPService {
     // refuse to bring up the IDLE socket downgraded.
     const isLocalhost = cfg.host === 'localhost' || cfg.host === '127.0.0.1' || cfg.host === '::1';
     const allowInsecure = cfg.allowInsecureBridge
-      || option("INSECURE_BRIDGE") === '1';
+      || process.env.PROTONMAIL_MCP_INSECURE_BRIDGE === '1';
     // Same TLS decision as connect(), but IDLE ABORTS (rather than throwing)
     // when a secure config can't be built — it must never silently downgrade.
     let tlsOptions: Record<string, unknown> | undefined;

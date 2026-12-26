@@ -9,7 +9,7 @@ import { logger } from "../utils/logger.js";
 import { OAuthStore } from "./oauth-store.js";
 import { OAuthHandlers, type RefreshDecision } from "./oauth-handlers.js";
 import { TokenBucketLimiter } from "./rate-limit.js";
-import { grantHasExpired, isServiceAccountGrant, type AgentGrantStore } from "../agents/grant-store.js";
+import { grantHasExpired, type AgentGrantStore } from "../agents/grant-store.js";
 import { notifications } from "../agents/notifications.js";
 import { runWithCaller } from "../agents/caller-context.js";
 
@@ -58,7 +58,7 @@ export interface HttpTransportOptions {
   /**
    * Optional path for persisting public DCR clients and OAuth token hashes so they
    * survive a daemon restart (field finding #7). Only hashes + metadata are
-   * written (0600) — never raw bearers or service-account secrets. When omitted,
+   * written (0600) — never raw bearers. When omitted,
    * clients and tokens are in-memory only.
    */
   oauthTokensPath?: string;
@@ -269,7 +269,7 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
         const snapshot = opts.agentGrants!.getAuthorizationSnapshot(c.client_id);
         if (snapshot.kind === "unavailable") return "unavailable";
         const grant = snapshot.kind === "present" ? snapshot.grant : undefined;
-        if (grant && (isServiceAccountGrant(grant) || grant.status === "revoked" || grant.status === "expired"
+        if (grant && (grant.status === "revoked" || grant.status === "expired"
           || (grant.status !== "pending" && grantHasExpired(grant)))) {
           return "denied";
         }
@@ -360,7 +360,7 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
           }
 
           const grant = grantSnapshot.kind === "present" ? grantSnapshot.grant : undefined;
-          const definitelyInactive = !grant || isServiceAccountGrant(grant)
+          const definitelyInactive = !grant
             || grant.status === "revoked"
             || grant.status === "expired"
             || (grant.status !== "pending" && grantHasExpired(grant));
@@ -395,9 +395,7 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
         ok = true;
         tokenKey = `oauth:${rec.clientId}`;
         callerClientId = rec.clientId;
-        // Human-readable client name from the registered client record (DCR for
-        // interactive agents, service-account registration for headless ones);
-        // fall back to the opaque client_id.
+        // Client names are self-reported, not proof of identity.
         callerClientName = oauthStore.getClient(rec.clientId)?.client_name ?? rec.clientId;
       }
     }

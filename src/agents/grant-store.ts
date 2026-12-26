@@ -38,20 +38,6 @@ export type AuthorizationGrantSnapshot =
   | { kind: "missing" }
   | { kind: "unavailable" };
 
-/** Historical marker used before AgentGrant gained credentialKind. */
-const LEGACY_SERVICE_ACCOUNT_GRANT_NOTE = "service account (client_credentials)";
-
-/**
- * True only for a credential-backed grant. Interactive OAuth grants must
- * never be inferred from a generic HTTP transport value: they have no service
- * credential to require. The exact old note keeps existing persisted service
- * grants protected until they are next synchronized with the explicit marker.
- */
-export function isServiceAccountGrant(grant: AgentGrant): boolean {
-  return grant.credentialKind === "service_account"
-    || grant.note === LEGACY_SERVICE_ACCOUNT_GRANT_NOTE;
-}
-
 export interface CreatePendingArgs {
   clientId: string;
   clientName: string;
@@ -264,7 +250,7 @@ export class AgentGrantStore {
       grant.status = "active";
       grant.preset = "full";
       grant.approvedAt = now;
-      grant.note = "auto-approved (remoteAutoApproveAgents)";
+      grant.note = "auto-approved";
       this.grants.set(args.clientId, grant);
       this.persist();
       if (!existing) notifications.emitGrantChanged("grant-created", grant);
@@ -281,7 +267,7 @@ export class AgentGrantStore {
    */
   recordConnection(
     clientId: string,
-    info: { mcpClientName?: string; mcpClientVersion?: string; transport?: "http" | "stdio"; registeredFromIp?: string },
+    info: { mcpClientName?: string; mcpClientVersion?: string; transport?: "http"; registeredFromIp?: string },
   ): AgentGrant | null {
     return this.mutate(() => {
       const g = this.grants.get(clientId);
@@ -529,8 +515,9 @@ function isValidAuthorizationGrant(value: unknown): value is AgentGrant {
     || !optionalString(value.note) || !optionalString(value.registeredFromIp)
     || !optionalString(value.mcpClientName) || !optionalString(value.mcpClientVersion)
     || !optionalString(value.lastConnectedAt)) return false;
-  if (value.transport !== undefined && value.transport !== "http" && value.transport !== "stdio") return false;
-  if (value.credentialKind !== undefined && value.credentialKind !== "service_account") return false;
+  if (value.transport !== undefined && value.transport !== "http") return false;
+  // Only public OAuth clients can hold grants. Never accept credential-backed records.
+  if (value.credentialKind !== undefined || value.note === "service account (client_credentials)") return false;
   if (!validToolOverrides(value.toolOverrides) || !validConditions(value.conditions)) return false;
   return true;
 }

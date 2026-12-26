@@ -2,10 +2,8 @@
  * Logging utility for protonmail-mcp
  */
 
-import { option } from "../config/env.js";
 import { appendFile, statSync, chmodSync } from "fs";
-import { join } from "path";
-import { homedir } from "os";
+import { dataFile } from "../config/paths.js";
 import { LogEntry } from "../types/index.js";
 
 function statSyncSafe(p: string): import("fs").Stats | null {
@@ -26,9 +24,9 @@ function chmodSyncSafe(p: string, m: number): void {
 const SENSITIVE_KEYS = /(password|passphrase|^pass$|^auth$|token|secret|apikey|api_key|verifier|credential|authorization|cookie|oauth|bridgecertpath|attachments|content|^body$)/i;
 
 export function getLogFilePath(): string {
-  const envPath = option("LOG_FILE");
+  const envPath = process.env.PROTONMAIL_MCP_LOG_FILE;
   if (envPath) return envPath;
-  return join(homedir(), ".mailpouch.log");
+  return dataFile("server.log");
 }
 
 export class Logger {

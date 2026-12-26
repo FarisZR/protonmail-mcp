@@ -6,6 +6,36 @@ The [Compose file](../compose.yaml) pairs a headless Bridge container with
 host loopback on port 8788. The OpenAI tunnel and a TLS reverse proxy are separate
 services; Compose does not create them.
 
+## Image tags
+
+The [Docker workflow](../.github/workflows/docker.yml) builds a local Linux AMD64
+image and runs it offline as a non-root user. It checks the CLI, the writable
+data directory, SQLite and both PDF tools before the multi-platform build.
+Pull requests build without publishing. Pushes to `main` publish `edge` and
+`sha-<full-commit>`. Published semantic-version releases also produce version
+tags and, for stable releases, `latest`. The workflow can also be started manually.
+
+To use a published build, set `PROTONMAIL_MCP_TAG` in `.env` and run
+`docker compose pull protonmail-mcp` instead of the local build step.
+For a private package, authenticate to GHCR with package read access first.
+The workflow summary lists the published tags and digest.
+
+## Persistent state
+
+Use a **new MCP data volume** when replacing a previous installation. Back up old
+volumes first. Do not copy old profiles or grant files into the new volume.
+A working Bridge account need not be recreated: if keeping your existing Bridge,
+verify its connectivity, run the MCP setup command and reauthorize clients.
+Replace custom startup probes, shell wrappers and proxy targets with the current
+[Compose service definitions](../compose.yaml). This is not an image-only upgrade.
+
+- `data:/data` holds `bridge.json`, the pinned certificate, client grants, OAuth
+  state, audit records, subscriptions and pending outgoing label jobs. Keep it
+  private and persistent across restarts of the new service.
+- `bridge:/root` holds Bridge's separate vault. The MCP service does not mount it.
+- `bridge-grpc:/run/protonmail-bridge` shares the sender-discovery socket and
+  token. The MCP service mounts this volume read-only.
+
 ## Private MCP and public OAuth
 
 | Caller | Destination |
@@ -73,7 +103,6 @@ not load changed Compose variables.
 | `PROTONMAIL_MCP_PERMISSION_PRESET` | `supervised` | Maximum permissions for all clients. |
 | `PROTONMAIL_MCP_BIND` | `127.0.0.1` | Host bind address. Keep it private. |
 | `PROTONMAIL_MCP_TAG` | `edge` | Image tag for `ghcr.io/fariszr/protonmail-mcp`. Prefer `sha-<full-commit>` for production. |
-| `PROTONMAIL_MCP_DATA_VOLUME` | `<compose-project>_data` | Persistent MCP state. Set this before upgrading an existing stack. |
 | `KEYRING_PASSPHRASE` | unset | Optional Bridge keyring passphrase. Set before initialization and keep stable. |
 
 `read_only` allows reads including downloads. `send_only` adds drafts and sending

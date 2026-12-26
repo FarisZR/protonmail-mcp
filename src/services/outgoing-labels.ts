@@ -8,10 +8,9 @@ import { accessLabelFolder } from "../security/label-access.js";
 import { logger } from "../utils/logger.js";
 
 /**
- * Legacy jobs omit createdAt until their first reconciliation after upgrade.
  * `mailbox: "drafts"` marks an agent-saved draft; absent means a sent message.
  */
-interface LabelJob { messageId: string; folder: string; mailbox?: "drafts"; createdAt?: number; needsAttentionAt?: number }
+interface LabelJob { messageId: string; folder: string; mailbox?: "drafts"; createdAt: number; needsAttentionAt?: number }
 const MAX_JOB_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 /** A draft the owner deleted before labeling is not an operator problem; stop looking after a day. */
 const MAX_DRAFT_JOB_AGE_MS = 24 * 60 * 60 * 1000;
@@ -44,7 +43,7 @@ export class OutgoingLabelQueue implements OutgoingLabeler {
       && /^<[a-f0-9-]+@[a-zA-Z0-9.-]+>$/.test(j.messageId)
       && typeof j.folder === "string" && accessLabelFolder(j.folder.slice(7)) === j.folder
       && (j.mailbox === undefined || j.mailbox === "drafts")
-      && (j.createdAt === undefined || (typeof j.createdAt === "number" && Number.isFinite(j.createdAt) && j.createdAt >= 0))
+      && typeof j.createdAt === "number" && Number.isFinite(j.createdAt) && j.createdAt >= 0
       && (j.needsAttentionAt === undefined || (typeof j.needsAttentionAt === "number" && Number.isFinite(j.needsAttentionAt) && j.needsAttentionAt >= 0)))) {
       throw new Error("Invalid outgoing label queue; sending blocked until repaired.");
     }
@@ -110,16 +109,12 @@ export class OutgoingLabelQueue implements OutgoingLabeler {
       // Retain old attempts for operator recovery instead of silently dropping
       // labeling work. Retired records no longer retry or consume active capacity.
       if (jobs.some(job => job.needsAttentionAt === undefined
-          && (job.createdAt === undefined || now - job.createdAt >= MAX_JOB_AGE_MS))) {
+          && now - job.createdAt >= MAX_JOB_AGE_MS)) {
         const retired: string[] = [];
         this.update(current => current.map(job => {
-          if (job.needsAttentionAt !== undefined) return job;
-          const createdAt = job.createdAt ?? now;
-          if (now - createdAt >= MAX_JOB_AGE_MS) {
-            retired.push(job.messageId);
-            return { ...job, createdAt, needsAttentionAt: now };
-          }
-          return { ...job, createdAt };
+          if (job.needsAttentionAt !== undefined || now - job.createdAt < MAX_JOB_AGE_MS) return job;
+          retired.push(job.messageId);
+          return { ...job, needsAttentionAt: now };
         }));
         if (retired.length) logger.error(
           `Outgoing labeling needs operator attention for ${retired.length} expired job(s); records retained in ${this.path}`,
@@ -169,7 +164,7 @@ export class OutgoingLabelQueue implements OutgoingLabeler {
         if (messages.length) { source = candidate; break; }
       }
       if (!source) { // Sent can lag SMTP acceptance.
-        if (mayExpire && job.createdAt !== undefined && Date.now() - job.createdAt >= MAX_DRAFT_JOB_AGE_MS) {
+        if (mayExpire && Date.now() - job.createdAt >= MAX_DRAFT_JOB_AGE_MS) {
           logger.warn("Dropped labeling for an agent draft that no longer exists", "OutgoingLabels");
           this.update(current => current.filter(j => j.messageId !== job.messageId));
         }

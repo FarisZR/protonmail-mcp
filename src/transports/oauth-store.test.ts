@@ -218,14 +218,14 @@ describe("OAuthStore", () => {
       expect(b.consumeAuthCode(code.code)).toBeNull();
     });
 
-    it("loads old token-only files without requiring a clients field", () => {
+    it("rejects incomplete token-only files", () => {
       const a = new OAuthStore(path);
-      const token = a.issueToken({ clientId: "pmc_legacy", scopes: [] });
+      const token = a.issueToken({ clientId: "pmc_incomplete", scopes: [] });
       const raw = JSON.parse(readFileSync(path, "utf8")) as { version: number; clients?: unknown[] };
       raw.version = 1;
       delete raw.clients;
       writeFileSync(path, JSON.stringify(raw));
-      expect(new OAuthStore(path).verifyToken(token.token)?.clientId).toBe("pmc_legacy");
+      expect(new OAuthStore(path).verifyToken(token.token)).toBeNull();
     });
 
     it("skips malformed and confidential persisted client records", () => {
@@ -373,12 +373,12 @@ describe("OAuthStore", () => {
         expect(b.rotateRefreshToken(rt, args.clientId)).not.toBeNull();
       });
 
-      it("keeps a client registered before refresh support, and one registered after", () => {
+      it("persists public clients with and without refresh grants", () => {
         const a = new OAuthStore(path);
-        const legacy = a.registerClient({ redirect_uris: ["https://h.example/cb"], grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "none" });
+        const codeOnly = a.registerClient({ redirect_uris: ["https://h.example/cb"], grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "none" });
         const modern = a.registerClient({ redirect_uris: ["https://h.example/cb"], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" });
         const b = new OAuthStore(path);
-        expect(b.getClient(legacy.client_id)).toBeDefined();
+        expect(b.getClient(codeOnly.client_id)).toBeDefined();
         expect(b.getClient(modern.client_id)).toBeDefined();
       });
 
@@ -394,10 +394,12 @@ describe("OAuthStore", () => {
         expect(b.verifyToken(next.access.token)).toBeNull();
       });
 
-      it("loads a version-2 file without refresh tokens", () => {
-        writeFileSync(path, JSON.stringify({ version: 2, clients: [], tokens: [] }));
-        const b = new OAuthStore(path);
-        expect(b.stats().refreshTokens).toBe(0);
+      it("rejects an unsupported token store version", () => {
+        const store = new OAuthStore(path);
+        const token = store.issueRefreshToken(args);
+        const raw = JSON.parse(readFileSync(path, "utf8"));
+        writeFileSync(path, JSON.stringify({ ...raw, version: 2 }));
+        expect(new OAuthStore(path).rotateRefreshToken(token)).toBeNull();
       });
     });
   });

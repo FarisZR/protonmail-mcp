@@ -9,5 +9,5 @@ export interface AccountSpec {
   username: string;
   password: string;
   bridgeCertPath: string;
-  tlsMode?: "starttls" | "ssl";
+  tlsMode: "starttls" | "ssl";
 }

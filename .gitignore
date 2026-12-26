@@ -41,7 +41,9 @@ temp/
 tmp/
 *.tmp
 
-.mailpouch*
+.protonmail-mcp/
+/data/
+bridge.json
 bridge-cert.pem
 .agents/
 .codex/

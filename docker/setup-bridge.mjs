@@ -6,7 +6,7 @@
 // 2. Reads the Bridge password shown by Bridge's `info` command (hidden prompt,
 //    or stdin when piped). This is Bridge's own password, not your Proton one.
 // 3. Saves the single Bridge profile and checks both connections.
-import { option } from "../dist/config/env.js";
+import { dataFile, ensureDataDir } from "../dist/config/paths.js";
 import { saveBridge } from "../dist/config/loader.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -15,10 +15,10 @@ import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { connect as tlsConnect } from "node:tls";
 
-const host = option("BRIDGE_HOST") || "protonmail-bridge";
-const imapPort = Number(option("BRIDGE_IMAP_PORT") || 143);
-const smtpPort = Number(option("BRIDGE_SMTP_PORT") || 25);
-const certPath = `${process.env.HOME}/bridge-cert.pem`;
+const host = process.env.PROTONMAIL_MCP_BRIDGE_HOST || "protonmail-bridge";
+const imapPort = Number(process.env.PROTONMAIL_MCP_BRIDGE_IMAP_PORT || 143);
+const smtpPort = Number(process.env.PROTONMAIL_MCP_BRIDGE_SMTP_PORT || 25);
+const certPath = dataFile("bridge-cert.pem");
 
 const args = process.argv.slice(2);
 const username = args[args.indexOf("--username") + 1];
@@ -71,6 +71,7 @@ async function readSecret(prompt) {
 
 const der = await fetchBridgeCert();
 const pem = `-----BEGIN CERTIFICATE-----\n${der.toString("base64").match(/.{1,64}/g).join("\n")}\n-----END CERTIFICATE-----\n`;
+ensureDataDir();
 writeFileSync(certPath, pem, { mode: 0o600 });
 console.log(`Pinned the Bridge certificate (SHA-256 ${createHash("sha256").update(der).digest("hex").match(/.{2}/g).join(":")}).`);
 

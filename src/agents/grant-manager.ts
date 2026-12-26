@@ -24,7 +24,6 @@ import { type ToolName, type PermissionPreset } from "../config/schema.js";
 import { buildPermissions } from "../config/loader.js";
 import {
   grantHasExpired,
-  isServiceAccountGrant,
   type AgentGrantStore,
   type AuthorizationGrantSnapshot,
 } from "./grant-store.js";
@@ -89,9 +88,6 @@ export class GrantManager {
       case "expired":
         return { allowed: false, reason: `Grant for '${grant.clientName}' expired. Ask the operator for a new grant.` };
     }
-
-    // Credentials from the old service-account flow are never accepted.
-    if (isServiceAccountGrant(grant)) return { allowed: false, reason: "Unsupported client." };
 
     // Status is "active" — check conditions.
     if (grantHasExpired(grant)) {
@@ -230,12 +226,7 @@ export class GrantManager {
     const allow = grant.conditions?.folderAllowlist;
     if (!allow || allow.length === 0) return { allowed: true, effectivePreset: effective };
 
-    // Mailbox mutations often have two independently security-relevant paths:
-    // the mailbox an existing UID comes from and the mailbox it will be moved,
-    // copied, created, renamed, or purged in.  The historical fallback below
-    // only found the first folder-looking argument, which let an allowed target
-    // hide an excluded source (or vice versa).  Resolve the complete, explicit
-    // mutation matrix before consulting the older compatibility path.
+    // A move or copy must be authorized for both its source and destination.
     const mutationScope = MAILBOX_MUTATION_FOLDER_SCOPES[ctx.tool];
     if (mutationScope) {
       const resolution = resolveMailboxMutationFolders(mutationScope, ctx.args);

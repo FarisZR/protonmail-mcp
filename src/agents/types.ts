@@ -72,18 +72,7 @@ export interface AgentGrant {
   totalCalls: number;
   /** Optional note the user attached on approval. */
   note?: string;
-  /**
-   * Durable provenance for grants backed by a client_credentials service
-   * account. Unlike a display note or transport value, this survives normal
-   * grant edits and lets authorization require the matching credential record
-   * to remain present.
-   */
-  credentialKind?: "service_account";
-  /**
-   * IP the agent registered (DCR'd) from, captured at registration time and
-   * shown on the approval card so the user has context to approve/deny the
-   * connection. Optional — older stored grants won't have it.
-   */
+  /** IP observed during OAuth client registration. */
   registeredFromIp?: string;
   /**
    * Live connection info captured at the MCP `initialize` handshake (distinct
@@ -94,7 +83,7 @@ export interface AgentGrant {
    */
   mcpClientName?: string;
   mcpClientVersion?: string;
-  transport?: "http" | "stdio";
+  transport?: "http";
   /** ISO-8601 timestamp of the most recent MCP handshake (connect). */
   lastConnectedAt?: string;
 }

@@ -8,7 +8,8 @@ import { AgentAuditLog, hashArgs } from "./agents/audit.js";
 import { currentCaller } from "./agents/caller-context.js";
 import { GrantManager } from "./agents/grant-manager.js";
 import type { AgentGrantStore } from "./agents/grant-store.js";
-import { buildPermissions, dataFile, type loadSettings } from "./config/loader.js";
+import { dataFile } from "./config/paths.js";
+import { buildPermissions, type loadSettings } from "./config/loader.js";
 import {
   DEFAULT_RESPONSE_LIMITS, DESTRUCTIVE_DESTINATIONS, DESTRUCTIVE_TOOLS,
   MOVE_TOOLS_WITH_DESTRUCTIVE_TARGET, type ToolName,
@@ -135,7 +136,7 @@ export function createMailServer(mailbox: Mailbox, grants: AgentGrantStore, sett
   const { imap, smtp, labels, config } = mailbox;
   const { folder, preset } = settings;
   const manager = new GrantManager(grants);
-  const audit = new AgentAuditLog({ path: dataFile("-agent-audit.jsonl") });
+  const audit = new AgentAuditLog({ path: dataFile("agent-audit.jsonl") });
   const senders = new BridgeSenderDirectory();
   const senderAddresses = (opts?: { fresh?: boolean }) => senders.lookup(config.smtp.username, opts);
   const target = { targetAccountId: mailbox.id, targetAccountIdentity: mailbox.identity, globalPreset: preset };
@@ -143,7 +144,7 @@ export function createMailServer(mailbox: Mailbox, grants: AgentGrantStore, sett
   const calls = new Map<string, number[]>();
   const enabled = (name: string) => tools[name as ToolName]?.enabled === true;
   const events = new MailEvents({
-    path: dataFile("-event-subscriptions.json"),
+    path: dataFile("event-subscriptions.json"),
     inboxSignature: () => imap.getMailboxSignature(["INBOX", folder]),
     readInbox: afterUid => labelScopedImap(imap, folder).getEmails("INBOX", afterUid === undefined ? 1 : 20, 0, undefined, afterUid),
     mayRead: clientId => enabled("get_emails") && manager.check({
@@ -185,7 +186,7 @@ export function createMailServer(mailbox: Mailbox, grants: AgentGrantStore, sett
       let success = false;
       try {
         scopeLabelTool(name, args, folder);
-        if (args.account_id !== undefined && args.account_id !== mailbox.id) return failure("Unknown account");
+        if (args.account_id !== undefined) return failure("Account selection is not supported.");
         const snapshot = manager.getAuthorizationSnapshot(clientId);
         const check = { clientId, tool: name, args, callerIp: ip, ...target };
         const grant = manager.check(check, { snapshot, reserveHourlyToolSlot: false });

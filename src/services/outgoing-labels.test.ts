@@ -162,13 +162,10 @@ describe("outgoing job isolation and age limit", () => {
     expect(imap.searchEmails).not.toHaveBeenCalled();
   });
 
-  it("gives legacy records a full retry window without assuming their age", async () => {
+  it("rejects queue records without an explicit creation time", async () => {
     const { queue } = setup();
     writeFileSync(path, JSON.stringify([{ messageId: id, folder }]));
-    const now = Date.now();
-    vi.spyOn(Date, "now").mockReturnValue(now);
-    await queue.processPending();
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual([{ messageId: id, folder, createdAt: now }]);
+    await expect(queue.processPending()).rejects.toThrow("Invalid outgoing label queue");
   });
 
   it("does not count retained attention records against active send capacity", async () => {

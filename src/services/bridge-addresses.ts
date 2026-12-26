@@ -22,7 +22,6 @@
  * never opened: Bridge quits when an event-stream client disconnects.
  */
 
-import { option } from "../config/env.js";
 import { X509Certificate } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http2 from "node:http2";
@@ -70,7 +69,7 @@ export function bridgeGrpcConfigPath(
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): string | undefined {
-  const explicit = option("BRIDGE_GRPC_CONFIG", env)?.trim();
+  const explicit = env.PROTONMAIL_MCP_BRIDGE_GRPC_CONFIG?.trim();
   if (explicit) return /^(off|none|false|0)$/i.test(explicit) ? undefined : explicit;
   let configDir: string | undefined;
   if (platform === "win32") configDir = env.APPDATA;

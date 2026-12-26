@@ -227,7 +227,7 @@ describe("clientIp — X-Forwarded-For trust model", () => {
 });
 
 afterEach(() => {
-  // Clean up any temp service-account stores created during a test.
+  // Clean up any temporary grant stores created during a test.
   while (testStorePaths.length) {
     const p = testStorePaths.pop();
     if (!p) continue;

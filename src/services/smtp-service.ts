@@ -1,4 +1,3 @@
-import { option } from "../config/env.js";
 import { randomUUID } from "node:crypto";
 import type { OutgoingLabeler } from "./outgoing-labels.js";
 /**
@@ -308,7 +307,7 @@ export class SMTPService {
 
     const allowInsecure =
       this.config.smtp.allowInsecureBridge === true ||
-      option("INSECURE_BRIDGE") === "1";
+      process.env.PROTONMAIL_MCP_INSECURE_BRIDGE === "1";
 
     // TLS config via the SHARED bridge-tls decision (same as the IMAP path) so the
     // pinned-cert / insecure-fallback contract can't diverge between transports.
@@ -362,7 +361,7 @@ export class SMTPService {
         pass: this.config.smtp.password,
       },
       // The Bridge hostname in Docker is not loopback. Require STARTTLS there too.
-      requireTLS: !this.config.smtp.secure && !(process.env.NODE_ENV === "test" && option("SMTP_ALLOW_PLAINTEXT") === "1"),
+      requireTLS: !this.config.smtp.secure && !(process.env.NODE_ENV === "test" && process.env.PROTONMAIL_MCP_SMTP_ALLOW_PLAINTEXT === "1"),
       tls: tlsOptions,
     });
 
@@ -524,7 +523,7 @@ export class SMTPService {
       // is set (only in the Greenmail E2E harness) it overrides the From
       // header AND the envelope sender. Production is unaffected — operators
       // never set this env var.
-      const fromOverride = option("SMTP_FROM")?.trim();
+      const fromOverride = process.env.PROTONMAIL_MCP_SMTP_FROM?.trim();
       const fromAddress = fromOverride && isValidEmail(fromOverride)
         ? fromOverride
         : this.config.smtp.username;

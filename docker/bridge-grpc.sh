@@ -21,8 +21,8 @@ if [[ "${1:-}" == init ]]; then
   exec bash "$UPSTREAM" "$@"
 fi
 
-SHARE=${PROTONMAIL_MCP_BRIDGE_GRPC_DIR:-${MAILPOUCH_BRIDGE_GRPC_DIR:-/run/mailpouch-bridge}}
-OWNER=${PROTONMAIL_MCP_BRIDGE_GRPC_OWNER:-${MAILPOUCH_BRIDGE_GRPC_OWNER:-1000:1000}}
+SHARE=${PROTONMAIL_MCP_BRIDGE_GRPC_DIR:-/run/protonmail-bridge}
+OWNER=${PROTONMAIL_MCP_BRIDGE_GRPC_OWNER:-1000:1000}
 CONFIG="$HOME/.config/protonmail/bridge-v3/grpcServerConfig.json"
 SHARED_CONFIG="$SHARE/grpcServerConfig.json"
 
